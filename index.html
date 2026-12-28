@@ -40,7 +40,7 @@
   input[type=file] { display: none; }
   select {
     width: 100%;
-    margin-top: 16px;
+    margin-top: 12px;
     padding: 12px;
     border-radius: 10px;
     border: 1px solid #3a3a48;
@@ -48,6 +48,7 @@
     color: #eee;
     font-size: 15px;
   }
+  .desc { color: #8a8a98; font-size: 12px; line-height: 1.6; margin: 6px 2px 0; }
   button#go {
     width: 100%;
     margin-top: 16px;
@@ -101,14 +102,15 @@
     <input type="file" id="file" accept="video/*">
   </label>
 
+  <select id="quality">
+    <option value="1080">1080p عالية الجودة (أبطأ)</option>
+    <option value="720">720p سريعة (موصى بها للجوال)</option>
+  </select>
+  <p class="desc">1080p أوضح، لكنها تحتاج جهاز قوي وذاكرة أكبر. 720p أسرع بكثير وتعطي نتيجة مقبولة لتيك توك.</p>
+
   <select id="fps">
     <option value="30">30 إطار في الثانية</option>
     <option value="60">60 إطار في الثانية</option>
-  </select>
-
-  <select id="quality">
-    <option value="high">جودة عالية (أبطأ)</option>
-    <option value="fast">سريع</option>
   </select>
 
   <button id="go" disabled>ابدأ المعالجة</button>
@@ -133,6 +135,8 @@
 
   const MAX_SECONDS = 60;
   const MAX_BYTES = 60 * 1024 * 1024;
+  const STALL_MS = 120000;
+  const CORE_VERSION = '0.12.6';
 
   const $ = (id) => document.getElementById(id);
   const fileInput = $('file');
@@ -146,10 +150,14 @@
   let selected = null;
   let ffmpeg = null;
   let loaded = false;
+  let lastActivity = Date.now();
 
   function setStatus(text) {
     statusEl.textContent = text;
   }
+
+  // المحرك متعدد الخيوط يحتاج عزل المتصفح (COOP/COEP) من Netlify، وإذا ما توفر نرجع للنسخة الأحادية
+  const canMultiThread = self.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined';
 
   fileInput.addEventListener('change', () => {
     const f = fileInput.files[0];
@@ -187,20 +195,57 @@
     };
   });
 
+  function markActivity() {
+    lastActivity = Date.now();
+  }
+
+  // يراقب التوقف: إذا ما صار أي نشاط لمدة دقيقتين، يوقف المحرك ويعرض رسالة واضحة
+  function guard(promise) {
+    return new Promise((resolve, reject) => {
+      const timer = setInterval(() => {
+        if (Date.now() - lastActivity > STALL_MS) {
+          clearInterval(timer);
+          try { ffmpeg && ffmpeg.terminate(); } catch (_) {}
+          ffmpeg = null;
+          loaded = false;
+          reject(new Error('توقفت المعالجة لأن الجهاز ما قدر يكملها. جرّب وضع 720p أو فيديو أقصر.'));
+        }
+      }, 5000);
+      promise.then(
+        (v) => { clearInterval(timer); resolve(v); },
+        (e) => { clearInterval(timer); reject(e); }
+      );
+    });
+  }
+
   async function loadEngine() {
     if (loaded) return;
     ffmpeg = new FFmpeg();
     ffmpeg.on('progress', ({ progress }) => {
+      markActivity();
       const pct = Math.max(0, Math.min(100, Math.round(progress * 100)));
       barFill.style.width = pct + '%';
     });
+    ffmpeg.on('log', () => markActivity());
 
-    setStatus('جاري تحميل محرك المعالجة (مرة وحدة)...');
-    const base = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm';
-    await ffmpeg.load({
+    setStatus(canMultiThread
+      ? 'جاري تحميل المحرك متعدد الخيوط (مرة وحدة)...'
+      : 'جاري تحميل المحرك (مرة وحدة)...');
+
+    const base = canMultiThread
+      ? `https://cdn.jsdelivr.net/npm/@ffmpeg/core-mt@${CORE_VERSION}/dist/esm`
+      : `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist/esm`;
+
+    const opts = {
       coreURL: await toBlobURL(`${base}/ffmpeg-core.js`, 'text/javascript'),
       wasmURL: await toBlobURL(`${base}/ffmpeg-core.wasm`, 'application/wasm'),
-    });
+    };
+    if (canMultiThread) {
+      opts.workerURL = await toBlobURL(`${base}/ffmpeg-core.worker.js`, 'text/javascript');
+    }
+
+    markActivity();
+    await guard(ffmpeg.load(opts));
     loaded = true;
   }
 
@@ -214,27 +259,32 @@
     barFill.style.width = '0%';
 
     const fps = Number($('fps').value);
-    const hq = $('quality').value === 'high';
+    const is1080 = $('quality').value === '1080';
+    const width = is1080 ? 1080 : 720;
+    const height = is1080 ? 1920 : 1280;
 
     try {
       await loadEngine();
-      setStatus('جاري المعالجة... لا تقفل الصفحة');
 
+      setStatus('جاري قراءة الفيديو...');
       await ffmpeg.writeFile('input.mov', await fetchFile(selected));
 
+      setStatus(`جاري المعالجة (${height}p، ${fps} إطار)... لا تقفل الصفحة`);
+      markActivity();
+
       const vf = [
-        'scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos',
-        'pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black',
+        `scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos`,
+        `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
         'format=yuv420p',
         `fps=${fps}`,
       ].join(',');
 
-      const code = await ffmpeg.exec([
+      const code = await guard(ffmpeg.exec([
         '-i', 'input.mov',
         '-vf', vf,
         '-c:v', 'libx264',
-        '-preset', hq ? 'veryfast' : 'ultrafast',
-        '-crf', hq ? '19' : '23',
+        '-preset', is1080 ? 'veryfast' : 'ultrafast',
+        '-crf', is1080 ? '19' : '23',
         '-maxrate', '12M',
         '-bufsize', '24M',
         '-profile:v', 'high',
@@ -245,12 +295,13 @@
         '-ar', '44100',
         '-movflags', '+faststart',
         'output.mp4',
-      ]);
+      ]));
 
       if (code !== 0) {
-        throw new Error(`فشلت المعالجة (كود ${code}). جرّب فيديو أقصر أو بدقة أقل.`);
+        throw new Error(`فشلت المعالجة (كود ${code}). جرّب وضع 720p أو فيديو أقصر.`);
       }
 
+      setStatus('جاري تجهيز الملف للتحميل...');
       const data = await ffmpeg.readFile('output.mp4');
       const blob = new Blob([data], { type: 'video/mp4' });
       const url = URL.createObjectURL(blob);
