@@ -59,8 +59,9 @@
     border-radius: 12px;
     background: #7c5cff;
     color: #fff;
+    cursor: pointer;
   }
-  button#go:disabled { opacity: .45; }
+  button#go:disabled { opacity: .45; cursor: not-allowed; }
   .bar {
     height: 8px;
     background: #2a2a35;
@@ -69,8 +70,8 @@
     margin-top: 14px;
     display: none;
   }
-  .bar div { height: 100%; width: 0; background: #7c5cff; transition: width .3s; }
-  #status { margin-top: 12px; font-size: 14px; color: #c8c8d4; min-height: 20px; line-height: 1.6; }
+  .bar div { height: 100%; width: 0; background: #7c5cff; transition: width .25s; }
+  #status { margin-top: 12px; font-size: 14px; color: #c8c8d4; min-height: 20px; line-height: 1.6; white-space: pre-wrap; }
   video {
     width: 100%;
     margin-top: 14px;
@@ -95,7 +96,7 @@
 <body>
 <div class="card">
   <h1>تجهيز فيديو لتيك توك</h1>
-  <p class="hint">المعالجة تصير على جهازك، والفيديو ما يُرفع لأي سيرفر. الحد: دقيقة واحدة وحجم 60MB.</p>
+  <p class="hint">المعالجة تتم بالكامل داخل ذاكرة جهازك دون رفع أي ملف لسيرفر. الحد: 60 ثانية و60MB.</p>
 
   <label class="pick" id="pickLabel">
     اختر فيديو من الجوال
@@ -103,13 +104,13 @@
   </label>
 
   <select id="quality">
-    <option value="1080">1080p عالية الجودة (أبطأ)</option>
-    <option value="720">720p سريعة (موصى بها للجوال)</option>
+    <option value="720" selected>720p سريعة ومستقرة (موصى بها للجوال)</option>
+    <option value="1080">1080p عالية الجودة (تحتاج جهاز أقوى)</option>
   </select>
-  <p class="desc">1080p أوضح، لكنها تحتاج جهاز قوي وذاكرة أكبر. 720p أسرع بكثير وتعطي نتيجة مقبولة لتيك توك.</p>
+  <p class="desc">720p تمنع التعليق ونفاد الذاكرة على أغلب الهواتف. استخدم 1080p للمقاطع القصيرة فقط.</p>
 
   <select id="fps">
-    <option value="30">30 إطار في الثانية</option>
+    <option value="30" selected>30 إطار في الثانية</option>
     <option value="60">60 إطار في الثانية</option>
   </select>
 
@@ -122,21 +123,14 @@
   <a id="dl" class="dl" download="tiktok.mp4">تحميل الفيديو</a>
 
   <p class="warn">
-    ملاحظات: إذا ما قدر المتصفح يقرأ الفيديو، غيّر إعدادات الكاميرا في الآيفون إلى
-    الصيغ ← الأكثر توافقاً، ثم صوّر بـ 1080p.
-    الفيديوهات بتصوير HDR قد تطلع ألوانها مختلفة قليلاً.
-    لا تقفل الصفحة أثناء المعالجة.
+    ملاحظات: إذا لم يقرأ المتصفح الفيديو، غيّر إعدادات الكاميرا في الآيفون إلى
+    الصيغ ← الأكثر توافقاً. أبقِ الصفحة مفتوحة أثناء التجهيز.
   </p>
 </div>
 
 <script type="module">
-  import { FFmpeg } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js';
-  import { fetchFile, toBlobURL } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/dist/esm/index.js';
-
   const MAX_SECONDS = 60;
   const MAX_BYTES = 60 * 1024 * 1024;
-  const STALL_MS = 120000;
-  const CORE_VERSION = '0.12.6';
 
   const $ = (id) => document.getElementById(id);
   const fileInput = $('file');
@@ -147,116 +141,244 @@
   const preview = $('preview');
   const dl = $('dl');
 
-  let selected = null;
-  let ffmpeg = null;
-  let loaded = false;
-  let lastActivity = Date.now();
+  let selectedFile = null;
+  let currentObjectUrl = null;
 
-  function setStatus(text) {
-    statusEl.textContent = text;
+  function setStatus(msg) {
+    statusEl.textContent = msg;
   }
 
-  // المحرك متعدد الخيوط يحتاج عزل المتصفح (COOP/COEP) من Netlify، وإذا ما توفر نرجع للنسخة الأحادية
-  const canMultiThread = self.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined';
+  function setProgress(pct) {
+    barFill.style.width = Math.max(0, Math.min(100, Math.round(pct))) + '%';
+  }
+
+  function cleanupUrl() {
+    if (currentObjectUrl) {
+      URL.revokeObjectURL(currentObjectUrl);
+      currentObjectUrl = null;
+    }
+  }
+
+  function getExtension(file) {
+    const match = (file.name || '').toLowerCase().match(/\.(mp4|mov|webm|mkv|m4v)$/);
+    return match ? match[1] : 'mp4';
+  }
 
   fileInput.addEventListener('change', () => {
     const f = fileInput.files[0];
-    selected = null;
+    selectedFile = null;
     goBtn.disabled = true;
     dl.style.display = 'none';
     preview.style.display = 'none';
-    if (!f) return;
+    cleanupUrl();
 
+    if (!f) return;
     if (f.size > MAX_BYTES) {
       setStatus('الملف أكبر من 60MB. اختر فيديو أصغر.');
       return;
     }
 
-    const url = URL.createObjectURL(f);
+    const tempUrl = URL.createObjectURL(f);
     const probe = document.createElement('video');
     probe.preload = 'metadata';
-    probe.src = url;
+    probe.muted = true;
+    probe.playsInline = true;
+    probe.src = tempUrl;
 
     probe.onloadedmetadata = () => {
-      const seconds = Math.round(probe.duration);
-      URL.revokeObjectURL(url);
-      if (probe.duration > MAX_SECONDS) {
-        setStatus(`الفيديو ${seconds} ثانية. الحد الأقصى ${MAX_SECONDS} ثانية.`);
+      const duration = probe.duration || 0;
+      URL.revokeObjectURL(tempUrl);
+      if (!duration || !Number.isFinite(duration)) {
+        setStatus('تعذر تحديد مدة الفيديو.');
         return;
       }
-      selected = f;
+      if (duration > MAX_SECONDS) {
+        setStatus(`مدة الفيديو ${Math.round(duration)} ثانية. الحد الأقصى ${MAX_SECONDS} ثانية.`);
+        return;
+      }
+      selectedFile = f;
       goBtn.disabled = false;
-      setStatus(`جاهز: ${seconds} ثانية، ${(f.size / 1048576).toFixed(1)}MB`);
+      setStatus(`جاهز: ${Math.round(duration)} ثانية • ${(f.size / 1048576).toFixed(1)}MB`);
     };
 
     probe.onerror = () => {
-      URL.revokeObjectURL(url);
-      setStatus('تعذر قراءة الفيديو. غيّر صيغة التصوير إلى الأكثر توافقاً كما في الملاحظات.');
+      URL.revokeObjectURL(tempUrl);
+      setStatus('تعذر قراءة الفيديو. جرّب صيغة MP4 أو فعّل "الأكثر توافقاً" في الكاميرا.');
     };
   });
 
-  function markActivity() {
-    lastActivity = Date.now();
-  }
+  async function processWithCanvasStream(file, width, height, fps) {
+    const srcUrl = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.src = srcUrl;
+    video.muted = true;
+    video.playsInline = true;
+    video.crossOrigin = 'anonymous';
 
-  // يراقب التوقف: إذا ما صار أي نشاط لمدة دقيقتين، يوقف المحرك ويعرض رسالة واضحة
-  function guard(promise) {
-    return new Promise((resolve, reject) => {
-      const timer = setInterval(() => {
-        if (Date.now() - lastActivity > STALL_MS) {
-          clearInterval(timer);
-          try { ffmpeg && ffmpeg.terminate(); } catch (_) {}
-          ffmpeg = null;
-          loaded = false;
-          reject(new Error('توقفت المعالجة لأن الجهاز ما قدر يكملها. جرّب وضع 720p أو فيديو أقصر.'));
-        }
-      }, 5000);
-      promise.then(
-        (v) => { clearInterval(timer); resolve(v); },
-        (e) => { clearInterval(timer); reject(e); }
-      );
+    await new Promise((resolve, reject) => {
+      video.onloadedmetadata = resolve;
+      video.onerror = () => reject(new Error('تعذر فتح الفيديو للمعاينة والمعالجة.'));
     });
-  }
 
-  async function loadEngine() {
-    if (loaded) return;
-    ffmpeg = new FFmpeg();
-    ffmpeg.on('progress', ({ progress }) => {
-      markActivity();
-      const pct = Math.max(0, Math.min(100, Math.round(progress * 100)));
-      barFill.style.width = pct + '%';
-    });
-    ffmpeg.on('log', () => markActivity());
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { alpha: false });
 
-    setStatus(canMultiThread
-      ? 'جاري تحميل المحرك متعدد الخيوط (مرة وحدة)...'
-      : 'جاري تحميل المحرك (مرة وحدة)...');
+    const mimeCandidates = [
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      'video/webm;codecs=vp9,opus',
+      'video/webm;codecs=vp8,opus',
+      'video/webm',
+    ];
+    const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
 
-    const base = canMultiThread
-      ? `https://cdn.jsdelivr.net/npm/@ffmpeg/core-mt@${CORE_VERSION}/dist/esm`
-      : `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist/esm`;
+    const stream = canvas.captureStream(fps);
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    let dest = null;
 
-    const opts = {
-      coreURL: await toBlobURL(`${base}/ffmpeg-core.js`, 'text/javascript'),
-      wasmURL: await toBlobURL(`${base}/ffmpeg-core.wasm`, 'application/wasm'),
-    };
-    if (canMultiThread) {
-      opts.workerURL = await toBlobURL(`${base}/ffmpeg-core.worker.js`, 'text/javascript');
+    try {
+      const sourceNode = audioCtx.createMediaElementSource(video);
+      dest = audioCtx.createMediaStreamDestination();
+      sourceNode.connect(dest);
+      dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+    } catch (_) {
+      // بعض المتصفحات تمنع التقاط الصوت من عنصر الفيديو؛ نكمل بالفيديو فقط
     }
 
-    markActivity();
-    await guard(ffmpeg.load(opts));
-    loaded = true;
+    const chunks = [];
+    const recorder = new MediaRecorder(stream, {
+      ...(mimeType ? { mimeType } : {}),
+      videoBitsPerSecond: width >= 1080 ? 8_000_000 : 4_500_000,
+    });
+
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) chunks.push(e.data);
+    };
+
+    const duration = Math.max(video.duration || 1, 0.1);
+    let rafId = 0;
+    let lastTick = Date.now();
+
+    const drawFrame = () => {
+      if (video.paused || video.ended) return;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, width, height);
+
+      const scale = Math.min(width / (video.videoWidth || width), height / (video.videoHeight || height));
+      const drawW = (video.videoWidth || width) * scale;
+      const drawH = (video.videoHeight || height) * scale;
+      const offsetX = (width - drawW) / 2;
+      const offsetY = (height - drawH) / 2;
+
+      ctx.drawImage(video, offsetX, offsetY, drawW, drawH);
+      lastTick = Date.now();
+      setProgress((video.currentTime / duration) * 95);
+      rafId = requestAnimationFrame(drawFrame);
+    };
+
+    const stallTimer = setInterval(() => {
+      if (Date.now() - lastTick > 25000 && !video.ended) {
+        try { recorder.stop(); } catch (_) {}
+      }
+    }, 3000);
+
+    try {
+      recorder.start(250);
+      await video.play();
+      drawFrame();
+
+      await new Promise((resolve) => {
+        video.onended = () => {
+          cancelAnimationFrame(rafId);
+          setProgress(98);
+          setTimeout(() => {
+            if (recorder.state !== 'inactive') recorder.stop();
+            resolve();
+          }, 300);
+        };
+      });
+
+      await new Promise((resolve) => {
+        if (recorder.state === 'inactive') return resolve();
+        recorder.onstop = resolve;
+      });
+    } finally {
+      clearInterval(stallTimer);
+      cancelAnimationFrame(rafId);
+      URL.revokeObjectURL(srcUrl);
+      try { audioCtx.close(); } catch (_) {}
+    }
+
+    if (!chunks.length) {
+      throw new Error('لم يتم توليد أي بيانات فيديو.');
+    }
+
+    const finalType = mimeType.includes('mp4') ? 'video/mp4' : 'video/webm';
+    return {
+      blob: new Blob(chunks, { type: finalType }),
+      ext: finalType.includes('mp4') ? 'mp4' : 'webm',
+    };
+  }
+
+  async function processWithFfmpegFallback(file, width, height, fps) {
+    const { FFmpeg } = await import('https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js');
+    const { fetchFile, toBlobURL } = await import('https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/dist/esm/index.js');
+
+    const ffmpeg = new FFmpeg();
+    ffmpeg.on('progress', ({ progress }) => {
+      setProgress(Math.max(5, Math.min(98, progress * 100)));
+    });
+
+    const base = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm';
+    setStatus('جاري تحميل المحرك الاحتياطي (مرة واحدة)...');
+    await ffmpeg.load({
+      coreURL: await toBlobURL(`${base}/ffmpeg-core.js`, 'text/javascript'),
+      wasmURL: await toBlobURL(`${base}/ffmpeg-core.wasm`, 'application/wasm'),
+    });
+
+    const ext = getExtension(file);
+    const inputName = `input.${ext}`;
+    await ffmpeg.writeFile(inputName, await fetchFile(file));
+
+    setStatus('جاري المعالجة عبر المحرك الاحتياطي...');
+    const vf = [
+      `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
+      `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
+      'format=yuv420p',
+      `fps=${fps}`,
+    ].join(',');
+
+    const code = await ffmpeg.exec([
+      '-i', inputName,
+      '-vf', vf,
+      '-c:v', 'libx264',
+      '-preset', 'ultrafast',
+      '-crf', '23',
+      '-movflags', '+faststart',
+      'output.mp4',
+    ]);
+
+    if (code !== 0) {
+      throw new Error(`فشلت المعالجة الاحتياطية (كود ${code}).`);
+    }
+
+    const data = await ffmpeg.readFile('output.mp4');
+    return {
+      blob: new Blob([data], { type: 'video/mp4' }),
+      ext: 'mp4',
+    };
   }
 
   goBtn.addEventListener('click', async () => {
-    if (!selected) return;
+    if (!selectedFile) return;
 
     goBtn.disabled = true;
     dl.style.display = 'none';
     preview.style.display = 'none';
     bar.style.display = 'block';
-    barFill.style.width = '0%';
+    setProgress(2);
+    cleanupUrl();
 
     const fps = Number($('fps').value);
     const is1080 = $('quality').value === '1080';
@@ -264,56 +386,22 @@
     const height = is1080 ? 1920 : 1280;
 
     try {
-      await loadEngine();
-
-      setStatus('جاري قراءة الفيديو...');
-      await ffmpeg.writeFile('input.mov', await fetchFile(selected));
-
-      setStatus(`جاري المعالجة (${height}p، ${fps} إطار)... لا تقفل الصفحة`);
-      markActivity();
-
-      const vf = [
-        `scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos`,
-        `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
-        'format=yuv420p',
-        `fps=${fps}`,
-      ].join(',');
-
-      const code = await guard(ffmpeg.exec([
-        '-i', 'input.mov',
-        '-vf', vf,
-        '-c:v', 'libx264',
-        '-preset', is1080 ? 'veryfast' : 'ultrafast',
-        '-crf', is1080 ? '19' : '23',
-        '-maxrate', '12M',
-        '-bufsize', '24M',
-        '-profile:v', 'high',
-        '-level', '4.2',
-        '-c:a', 'aac',
-        '-b:a', '128k',
-        '-ac', '2',
-        '-ar', '44100',
-        '-movflags', '+faststart',
-        'output.mp4',
-      ]));
-
-      if (code !== 0) {
-        throw new Error(`فشلت المعالجة (كود ${code}). جرّب وضع 720p أو فيديو أقصر.`);
+      let result;
+      if (typeof MediaRecorder !== 'undefined' && HTMLCanvasElement.prototype.captureStream) {
+        setStatus(`جاري التجهيز محلياً (${height}p • ${fps}fps)... لا تقفل الصفحة`);
+        result = await processWithCanvasStream(selectedFile, width, height, fps);
+      } else {
+        result = await processWithFfmpegFallback(selectedFile, width, height, fps);
       }
 
-      setStatus('جاري تجهيز الملف للتحميل...');
-      const data = await ffmpeg.readFile('output.mp4');
-      const blob = new Blob([data], { type: 'video/mp4' });
-      const url = URL.createObjectURL(blob);
-
-      preview.src = url;
+      setProgress(100);
+      currentObjectUrl = URL.createObjectURL(result.blob);
+      preview.src = currentObjectUrl;
       preview.style.display = 'block';
-      dl.href = url;
+      dl.href = currentObjectUrl;
+      dl.download = `tiktok_${height}p_${fps}fps.${result.ext}`;
       dl.style.display = 'block';
-      setStatus('تم التجهيز ✓ حمّل الفيديو وارفعه على تيك توك.');
-
-      await ffmpeg.deleteFile('input.mov');
-      await ffmpeg.deleteFile('output.mp4');
+      setStatus(`تم التجهيز بنجاح ✓ (${(result.blob.size / 1048576).toFixed(1)}MB)`);
     } catch (err) {
       setStatus('خطأ: ' + (err && err.message ? err.message : err));
     } finally {
