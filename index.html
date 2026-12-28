@@ -79,16 +79,33 @@
     background: #000;
     display: none;
   }
-  a.dl {
+  .actions {
     display: none;
+    gap: 10px;
     margin-top: 12px;
-    text-align: center;
-    text-decoration: none;
+    flex-direction: column;
+  }
+  button.save-studio {
+    width: 100%;
+    border: none;
+    border-radius: 12px;
     background: #22c55e;
     color: #fff;
     padding: 14px;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  a.dl {
+    display: block;
+    text-align: center;
+    text-decoration: none;
+    background: #282836;
+    color: #eee;
+    padding: 12px;
     border-radius: 12px;
     font-weight: 600;
+    font-size: 14px;
   }
   .warn { color: #f5b942; font-size: 13px; margin-top: 16px; line-height: 1.7; }
 </style>
@@ -96,7 +113,7 @@
 <body>
 <div class="card">
   <h1>تجهيز فيديو لتيك توك</h1>
-  <p class="hint">المعالجة تتم بالكامل داخل ذاكرة جهازك دون رفع أي ملف لسيرفر. الحد: 60 ثانية و60MB.</p>
+  <p class="hint">المعالجة تتم بالكامل داخل ذاكرة جهازك دون رفع أي ملف لسيرفر. الحد: 60 ثانية و120MB.</p>
 
   <label class="pick" id="pickLabel">
     اختر فيديو من الجوال
@@ -106,12 +123,14 @@
   <select id="quality">
     <option value="720" selected>720p سريعة ومستقرة (موصى بها للجوال)</option>
     <option value="1080">1080p عالية الجودة (تحتاج جهاز أقوى)</option>
+    <option value="2160">4K (2160×3840) تجريبية — قد تعلق على الجوال</option>
   </select>
-  <p class="desc">720p تمنع التعليق ونفاد الذاكرة على أغلب الهواتف. استخدم 1080p للمقاطع القصيرة فقط.</p>
+  <p class="desc">720p الأضمن للجوال. 4K و120fps يستهلكان ذاكرة ومعالجاً مرتفعين جداً داخل المتصفح.</p>
 
   <select id="fps">
     <option value="30" selected>30 إطار في الثانية</option>
     <option value="60">60 إطار في الثانية</option>
+    <option value="120">120 إطار في الثانية (تجريبي)</option>
   </select>
 
   <button id="go" disabled>ابدأ المعالجة</button>
@@ -120,17 +139,23 @@
   <div id="status"></div>
 
   <video id="preview" controls playsinline></video>
-  <a id="dl" class="dl" download="tiktok.mp4">تحميل الفيديو</a>
+
+  <div class="actions" id="actions">
+    <button type="button" class="save-studio" id="saveStudio">حفظ في استوديو الصور (مشاركة / حفظ)</button>
+    <a id="dl" class="dl" download="tiktok.mp4">تنزيل كملف (احتياطي)</a>
+  </div>
 
   <p class="warn">
-    ملاحظات: إذا لم يقرأ المتصفح الفيديو، غيّر إعدادات الكاميرا في الآيفون إلى
-    الصيغ ← الأكثر توافقاً. أبقِ الصفحة مفتوحة أثناء التجهيز.
+    ملاحظات:
+    <br>• لحفظ الفيديو مباشرة في ألبوم الصور على الآيفون/أندرويد، اضغط "حفظ في استوديو الصور" ثم اختر "حفظ الفيديو".
+    <br>• إذا كان الفيديو الأصلي بدون صوت أو منع المتصفح التقاط الصوت، قد يخرج صامتاً.
+    <br>• 4K و120fps يعتمدان على دعم جهازك الفعلي وقد يسقط المتصفح بعض الإطارات.
   </p>
 </div>
 
 <script type="module">
   const MAX_SECONDS = 60;
-  const MAX_BYTES = 60 * 1024 * 1024;
+  const MAX_BYTES = 120 * 1024 * 1024;
 
   const $ = (id) => document.getElementById(id);
   const fileInput = $('file');
@@ -139,10 +164,13 @@
   const bar = $('bar');
   const barFill = $('barFill');
   const preview = $('preview');
+  const actionsEl = $('actions');
+  const saveStudioBtn = $('saveStudio');
   const dl = $('dl');
 
   let selectedFile = null;
   let currentObjectUrl = null;
+  let currentResult = null;
 
   function setStatus(msg) {
     statusEl.textContent = msg;
@@ -157,6 +185,13 @@
       URL.revokeObjectURL(currentObjectUrl);
       currentObjectUrl = null;
     }
+    currentResult = null;
+  }
+
+  function getDimensions(quality) {
+    if (quality === '2160') return { width: 2160, height: 3840, label: '4K', bitrate: 24_000_000 };
+    if (quality === '1080') return { width: 1080, height: 1920, label: '1080p', bitrate: 9_000_000 };
+    return { width: 720, height: 1280, label: '720p', bitrate: 4_500_000 };
   }
 
   function getExtension(file) {
@@ -168,13 +203,13 @@
     const f = fileInput.files[0];
     selectedFile = null;
     goBtn.disabled = true;
-    dl.style.display = 'none';
+    actionsEl.style.display = 'none';
     preview.style.display = 'none';
     cleanupUrl();
 
     if (!f) return;
     if (f.size > MAX_BYTES) {
-      setStatus('الملف أكبر من 60MB. اختر فيديو أصغر.');
+      setStatus('الملف أكبر من 120MB. اختر فيديو أصغر.');
       return;
     }
 
@@ -207,12 +242,51 @@
     };
   });
 
-  async function processWithCanvasStream(file, width, height, fps) {
+  async function attachAudioTrack(video, stream) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return { audioCtx: null, hasAudio: false };
+
+    const audioCtx = new AudioCtx();
+    if (audioCtx.state === 'suspended') {
+      try { await audioCtx.resume(); } catch (_) {}
+    }
+
+    // محاولة 1: captureStream على عنصر الفيديو نفسه (يعطي الصوت الأصلي مباشرة في المتصفحات الداعمة)
+    if (typeof video.captureStream === 'function') {
+      try {
+        const vStream = video.captureStream();
+        const tracks = vStream.getAudioTracks();
+        if (tracks && tracks.length > 0) {
+          tracks.forEach((t) => stream.addTrack(t));
+          return { audioCtx, hasAudio: true };
+        }
+      } catch (_) {}
+    }
+
+    // محاولة 2: Web Audio API مع إبقاء الصوت متصلاً بالوجهة لضمان عدم إسكاته
+    try {
+      const sourceNode = audioCtx.createMediaElementSource(video);
+      const dest = audioCtx.createMediaStreamDestination();
+      sourceNode.connect(dest);
+
+      const tracks = dest.stream.getAudioTracks();
+      if (tracks && tracks.length > 0) {
+        tracks.forEach((t) => stream.addTrack(t));
+        return { audioCtx, hasAudio: true };
+      }
+    } catch (_) {}
+
+    return { audioCtx, hasAudio: false };
+  }
+
+  async function processWithCanvasStream(file, dim, fps) {
+    const { width, height, bitrate } = dim;
     const srcUrl = URL.createObjectURL(file);
     const video = document.createElement('video');
     video.src = srcUrl;
-    video.muted = true;
     video.playsInline = true;
+    video.muted = false;
+    video.volume = 1;
     video.crossOrigin = 'anonymous';
 
     await new Promise((resolve, reject) => {
@@ -225,31 +299,30 @@
     canvas.height = height;
     const ctx = canvas.getContext('2d', { alpha: false });
 
-    const mimeCandidates = [
-      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-      'video/webm;codecs=vp9,opus',
-      'video/webm;codecs=vp8,opus',
-      'video/webm',
-    ];
+    const mimeCandidates = fps >= 120
+      ? [
+          'video/mp4;codecs=avc1.640033,mp4a.40.2',
+          'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+          'video/webm;codecs=vp9,opus',
+          'video/webm;codecs=vp8,opus',
+          'video/webm',
+        ]
+      : [
+          'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+          'video/mp4',
+          'video/webm;codecs=vp9,opus',
+          'video/webm;codecs=vp8,opus',
+          'video/webm',
+        ];
     const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
 
     const stream = canvas.captureStream(fps);
-    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    let dest = null;
-
-    try {
-      const sourceNode = audioCtx.createMediaElementSource(video);
-      dest = audioCtx.createMediaStreamDestination();
-      sourceNode.connect(dest);
-      dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
-    } catch (_) {
-      // بعض المتصفحات تمنع التقاط الصوت من عنصر الفيديو؛ نكمل بالفيديو فقط
-    }
+    const { audioCtx, hasAudio } = await attachAudioTrack(video, stream);
 
     const chunks = [];
     const recorder = new MediaRecorder(stream, {
       ...(mimeType ? { mimeType } : {}),
-      videoBitsPerSecond: width >= 1080 ? 8_000_000 : 4_500_000,
+      videoBitsPerSecond: bitrate,
     });
 
     recorder.ondataavailable = (e) => {
@@ -285,7 +358,13 @@
 
     try {
       recorder.start(250);
-      await video.play();
+      try {
+        await video.play();
+      } catch (_) {
+        // إذا حظر المتصفح التشغيل بالصوت، نعيد المحاولة مكتوماً كحل أخير
+        video.muted = true;
+        await video.play();
+      }
       drawFrame();
 
       await new Promise((resolve) => {
@@ -295,7 +374,7 @@
           setTimeout(() => {
             if (recorder.state !== 'inactive') recorder.stop();
             resolve();
-          }, 300);
+          }, 350);
         };
       });
 
@@ -307,7 +386,7 @@
       clearInterval(stallTimer);
       cancelAnimationFrame(rafId);
       URL.revokeObjectURL(srcUrl);
-      try { audioCtx.close(); } catch (_) {}
+      try { audioCtx && audioCtx.close(); } catch (_) {}
     }
 
     if (!chunks.length) {
@@ -318,10 +397,12 @@
     return {
       blob: new Blob(chunks, { type: finalType }),
       ext: finalType.includes('mp4') ? 'mp4' : 'webm',
+      hasAudio,
     };
   }
 
-  async function processWithFfmpegFallback(file, width, height, fps) {
+  async function processWithFfmpegFallback(file, dim, fps) {
+    const { width, height } = dim;
     const { FFmpeg } = await import('https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js');
     const { fetchFile, toBlobURL } = await import('https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/dist/esm/index.js');
 
@@ -355,6 +436,8 @@
       '-c:v', 'libx264',
       '-preset', 'ultrafast',
       '-crf', '23',
+      '-c:a', 'aac',
+      '-b:a', '128k',
       '-movflags', '+faststart',
       'output.mp4',
     ]);
@@ -367,41 +450,75 @@
     return {
       blob: new Blob([data], { type: 'video/mp4' }),
       ext: 'mp4',
+      hasAudio: true,
     };
   }
+
+  saveStudioBtn.addEventListener('click', async () => {
+    if (!currentResult) return;
+    const filename = `tiktok_${currentResult.label}_${currentResult.fps}fps.${currentResult.ext}`;
+    const file = new File([currentResult.blob], filename, { type: currentResult.blob.type });
+
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({
+          files: [file],
+          title: 'فيديو تيك توك',
+        });
+        setStatus('تم فتح قائمة الحفظ/المشاركة — اختر "حفظ الفيديو" لإضافته للاستوديو.');
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+
+    // بديل إذا لم يدعم المتصفح مشاركة الملفات
+    const a = document.createElement('a');
+    a.href = currentObjectUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setStatus('المتصفح لا يدعم الحفظ المباشر للاستوديو؛ تم بدء تنزيل الملف.');
+  });
 
   goBtn.addEventListener('click', async () => {
     if (!selectedFile) return;
 
     goBtn.disabled = true;
-    dl.style.display = 'none';
+    actionsEl.style.display = 'none';
     preview.style.display = 'none';
     bar.style.display = 'block';
     setProgress(2);
     cleanupUrl();
 
     const fps = Number($('fps').value);
-    const is1080 = $('quality').value === '1080';
-    const width = is1080 ? 1080 : 720;
-    const height = is1080 ? 1920 : 1280;
+    const dim = getDimensions($('quality').value);
 
     try {
       let result;
       if (typeof MediaRecorder !== 'undefined' && HTMLCanvasElement.prototype.captureStream) {
-        setStatus(`جاري التجهيز محلياً (${height}p • ${fps}fps)... لا تقفل الصفحة`);
-        result = await processWithCanvasStream(selectedFile, width, height, fps);
+        setStatus(`جاري التجهيز محلياً (${dim.label} • ${fps}fps)... لا تقفل الصفحة`);
+        result = await processWithCanvasStream(selectedFile, dim, fps);
       } else {
-        result = await processWithFfmpegFallback(selectedFile, width, height, fps);
+        result = await processWithFfmpegFallback(selectedFile, dim, fps);
       }
 
       setProgress(100);
       currentObjectUrl = URL.createObjectURL(result.blob);
+      currentResult = { ...result, label: dim.label, fps };
+
       preview.src = currentObjectUrl;
+      preview.muted = false;
       preview.style.display = 'block';
+
+      const filename = `tiktok_${dim.label}_${fps}fps.${result.ext}`;
       dl.href = currentObjectUrl;
-      dl.download = `tiktok_${height}p_${fps}fps.${result.ext}`;
-      dl.style.display = 'block';
-      setStatus(`تم التجهيز بنجاح ✓ (${(result.blob.size / 1048576).toFixed(1)}MB)`);
+      dl.download = filename;
+      actionsEl.style.display = 'flex';
+
+      const audioNote = result.hasAudio ? 'مع الصوت ✓' : 'تنبيه: تعذر التقاط الصوت في هذا المتصفح';
+      setStatus(`تم التجهيز (${(result.blob.size / 1048576).toFixed(1)}MB) • ${audioNote}`);
     } catch (err) {
       setStatus('خطأ: ' + (err && err.message ? err.message : err));
     } finally {
