@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>تجهيز فيديو لتيك توك</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 20px 16px;
+    background: #0f0f14;
+    color: #eee;
+    font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+  }
+  .card {
+    width: 100%;
+    max-width: 480px;
+    background: #1a1a22;
+    border-radius: 16px;
+    padding: 20px;
+  }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  .hint { color: #9a9aa8; font-size: 14px; line-height: 1.7; margin: 0; }
+  label.pick {
+    display: block;
+    text-align: center;
+    padding: 22px 12px;
+    border: 2px dashed #3a3a48;
+    border-radius: 12px;
+    cursor: pointer;
+    margin-top: 16px;
+    font-size: 15px;
+  }
+  input[type=file] { display: none; }
+  select {
+    width: 100%;
+    margin-top: 16px;
+    padding: 12px;
+    border-radius: 10px;
+    border: 1px solid #3a3a48;
+    background: #111;
+    color: #eee;
+    font-size: 15px;
+  }
+  button#go {
+    width: 100%;
+    margin-top: 16px;
+    padding: 14px;
+    font-size: 16px;
+    font-weight: 600;
+    border: none;
+    border-radius: 12px;
+    background: #7c5cff;
+    color: #fff;
+  }
+  button#go:disabled { opacity: .45; }
+  .bar {
+    height: 8px;
+    background: #2a2a35;
+    border-radius: 8px;
+    overflow: hidden;
+    margin-top: 14px;
+    display: none;
+  }
+  .bar div { height: 100%; width: 0; background: #7c5cff; transition: width .3s; }
+  #status { margin-top: 12px; font-size: 14px; color: #c8c8d4; min-height: 20px; line-height: 1.6; }
+  video {
+    width: 100%;
+    margin-top: 14px;
+    border-radius: 12px;
+    background: #000;
+    display: none;
+  }
+  a.dl {
+    display: none;
+    margin-top: 12px;
+    text-align: center;
+    text-decoration: none;
+    background: #22c55e;
+    color: #fff;
+    padding: 14px;
+    border-radius: 12px;
+    font-weight: 600;
+  }
+  .warn { color: #f5b942; font-size: 13px; margin-top: 16px; line-height: 1.7; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>تجهيز فيديو لتيك توك</h1>
+  <p class="hint">المعالجة تصير على جهازك، والفيديو ما يُرفع لأي سيرفر. الحد: دقيقة واحدة وحجم 60MB.</p>
+
+  <label class="pick" id="pickLabel">
+    اختر فيديو من الجوال
+    <input type="file" id="file" accept="video/*">
+  </label>
+
+  <select id="fps">
+    <option value="30">30 إطار في الثانية</option>
+    <option value="60">60 إطار في الثانية</option>
+  </select>
+
+  <select id="quality">
+    <option value="high">جودة عالية (أبطأ)</option>
+    <option value="fast">سريع</option>
+  </select>
+
+  <button id="go" disabled>ابدأ المعالجة</button>
+
+  <div class="bar" id="bar"><div id="barFill"></div></div>
+  <div id="status"></div>
+
+  <video id="preview" controls playsinline></video>
+  <a id="dl" class="dl" download="tiktok.mp4">تحميل الفيديو</a>
+
+  <p class="warn">
+    ملاحظات: إذا ما قدر المتصفح يقرأ الفيديو، غيّر إعدادات الكاميرا في الآيفون إلى
+    الصيغ ← الأكثر توافقاً، ثم صوّر بـ 1080p.
+    الفيديوهات بتصوير HDR قد تطلع ألوانها مختلفة قليلاً.
+    لا تقفل الصفحة أثناء المعالجة.
+  </p>
+</div>
+
+<script type="module">
+  import { FFmpeg } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js';
+  import { fetchFile, toBlobURL } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/dist/esm/index.js';
+
+  const MAX_SECONDS = 60;
+  const MAX_BYTES = 60 * 1024 * 1024;
+
+  const $ = (id) => document.getElementById(id);
+  const fileInput = $('file');
+  const goBtn = $('go');
+  const statusEl = $('status');
+  const bar = $('bar');
+  const barFill = $('barFill');
+  const preview = $('preview');
+  const dl = $('dl');
+
+  let selected = null;
+  let ffmpeg = null;
+  let loaded = false;
+
+  function setStatus(text) {
+    statusEl.textContent = text;
+  }
+
+  fileInput.addEventListener('change', () => {
+    const f = fileInput.files[0];
+    selected = null;
+    goBtn.disabled = true;
+    dl.style.display = 'none';
+    preview.style.display = 'none';
+    if (!f) return;
+
+    if (f.size > MAX_BYTES) {
+      setStatus('الملف أكبر من 60MB. اختر فيديو أصغر.');
+      return;
+    }
+
+    const url = URL.createObjectURL(f);
+    const probe = document.createElement('video');
+    probe.preload = 'metadata';
+    probe.src = url;
+
+    probe.onloadedmetadata = () => {
+      const seconds = Math.round(probe.duration);
+      URL.revokeObjectURL(url);
+      if (probe.duration > MAX_SECONDS) {
+        setStatus(`الفيديو ${seconds} ثانية. الحد الأقصى ${MAX_SECONDS} ثانية.`);
+        return;
+      }
+      selected = f;
+      goBtn.disabled = false;
+      setStatus(`جاهز: ${seconds} ثانية، ${(f.size / 1048576).toFixed(1)}MB`);
+    };
+
+    probe.onerror = () => {
+      URL.revokeObjectURL(url);
+      setStatus('تعذر قراءة الفيديو. غيّر صيغة التصوير إلى الأكثر توافقاً كما في الملاحظات.');
+    };
+  });
+
+  async function loadEngine() {
+    if (loaded) return;
+    ffmpeg = new FFmpeg();
+    ffmpeg.on('progress', ({ progress }) => {
+      const pct = Math.max(0, Math.min(100, Math.round(progress * 100)));
+      barFill.style.width = pct + '%';
+    });
+
+    setStatus('جاري تحميل محرك المعالجة (مرة وحدة)...');
+    const base = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm';
+    await ffmpeg.load({
+      coreURL: await toBlobURL(`${base}/ffmpeg-core.js`, 'text/javascript'),
+      wasmURL: await toBlobURL(`${base}/ffmpeg-core.wasm`, 'application/wasm'),
+    });
+    loaded = true;
+  }
+
+  goBtn.addEventListener('click', async () => {
+    if (!selected) return;
+
+    goBtn.disabled = true;
+    dl.style.display = 'none';
+    preview.style.display = 'none';
+    bar.style.display = 'block';
+    barFill.style.width = '0%';
+
+    const fps = Number($('fps').value);
+    const hq = $('quality').value === 'high';
+
+    try {
+      await loadEngine();
+      setStatus('جاري المعالجة... لا تقفل الصفحة');
+
+      await ffmpeg.writeFile('input.mov', await fetchFile(selected));
+
+      const vf = [
+        'scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos',
+        'pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black',
+        'format=yuv420p',
+        `fps=${fps}`,
+      ].join(',');
+
+      const code = await ffmpeg.exec([
+        '-i', 'input.mov',
+        '-vf', vf,
+        '-c:v', 'libx264',
+        '-preset', hq ? 'veryfast' : 'ultrafast',
+        '-crf', hq ? '19' : '23',
+        '-maxrate', '12M',
+        '-bufsize', '24M',
+        '-profile:v', 'high',
+        '-level', '4.2',
+        '-c:a', 'aac',
+        '-b:a', '128k',
+        '-ac', '2',
+        '-ar', '44100',
+        '-movflags', '+faststart',
+        'output.mp4',
+      ]);
+
+      if (code !== 0) {
+        throw new Error(`فشلت المعالجة (كود ${code}). جرّب فيديو أقصر أو بدقة أقل.`);
+      }
+
+      const data = await ffmpeg.readFile('output.mp4');
+      const blob = new Blob([data], { type: 'video/mp4' });
+      const url = URL.createObjectURL(blob);
+
+      preview.src = url;
+      preview.style.display = 'block';
+      dl.href = url;
+      dl.style.display = 'block';
+      setStatus('تم التجهيز ✓ حمّل الفيديو وارفعه على تيك توك.');
+
+      await ffmpeg.deleteFile('input.mov');
+      await ffmpeg.deleteFile('output.mp4');
+    } catch (err) {
+      setStatus('خطأ: ' + (err && err.message ? err.message : err));
+    } finally {
+      goBtn.disabled = false;
+      bar.style.display = 'none';
+    }
+  });
+</script>
+</body>
+</html>
