@@ -526,7 +526,10 @@
       if (probeLines) probeLines.push(message);
     });
 
-    const base = `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist/esm`;
+    const MT = self.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined';
+    const base = MT
+      ? `https://cdn.jsdelivr.net/npm/@ffmpeg/core-mt@${CORE_VERSION}/dist/esm`
+      : `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist/esm`;
     const jsUrl = `${base}/ffmpeg-core.js`;
     const wasmUrl = `${base}/ffmpeg-core.wasm`;
     let coreBlobUrl = null;
@@ -550,7 +553,9 @@
       } catch (_) {}
     }
 
+    const workerURL = MT ? await toBlobURL(`${base}/ffmpeg-core.worker.js`, 'text/javascript') : undefined;
     await ffmpeg.load({
+      ...(workerURL ? { workerURL } : {}),
       coreURL: coreBlobUrl || await toBlobURL(jsUrl, 'text/javascript'),
       wasmURL: wasmBlobUrl || await toBlobURL(wasmUrl, 'application/wasm'),
     });
@@ -640,6 +645,7 @@
         '-shortest',
         '-c:v', 'libx264',
         '-preset', 'ultrafast',
+        '-threads', '0',
         '-crf', is1080 ? '22' : '24',
         '-profile:v', 'high',
         '-pix_fmt', 'yuv420p',
