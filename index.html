@@ -228,11 +228,6 @@
   </div>
   <p class="hint">معالجة محلية بالكامل داخل ذاكرة جهازك عبر FFmpeg بدون رفع لسيرفر. الحد: 30 ثانية و50MB.</p>
 
-  <div class="info-box" id="tgBox">
-    <p class="warn" style="margin:0 0 10px">داخل تلجرام ما ينحفظ الفيديو في الاستوديو. افتح الأداة في المتصفح أولاً ثم اختر الفيديو.</p>
-    <button type="button" class="save-studio" id="openBrowser">افتح في المتصفح</button>
-  </div>
-
   <label class="pick" id="pickLabel">
     اختر فيديو من الجوال
     <small>MP4 / MOV — يُفضّل مقطع قصير لأفضل سرعة</small>
@@ -564,8 +559,38 @@
     tg.ready();
     tg.expand();
     if (tg.disableVerticalSwipes) tg.disableVerticalSwipes();
-    $('tgBox').style.display = 'block';
-    $('openBrowser').addEventListener('click', () => tg.openLink(location.origin + location.pathname));
+  }
+
+  // ضع رابط السيرفر هنا لتفعيل الاشتراك (بدون / في الآخر)
+  const WORKER_URL = '';
+
+  async function server(path) {
+    const r = await fetch(WORKER_URL + path, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ initData: tg.initData }),
+    });
+    if (!r.ok) throw new Error('server');
+    return r.json();
+  }
+
+  async function checkAccess() {
+    if (!WORKER_URL) return true;
+    if (!inTelegram || !tg.initData) {
+      setStatus('هذه الأداة تعمل داخل تلجرام فقط.');
+      return false;
+    }
+    try {
+      if ((await server('/status')).paid) return true;
+      const { link } = await server('/invoice');
+      if (!link) throw new Error('invoice');
+      setStatus('تحتاج اشتراك شهري للمتابعة.');
+      tg.openInvoice(link, (state) => {
+        if (state === 'paid') setStatus('تم الدفع ✓ انتظر ثواني ثم اضغط ابدأ المعالجة.');
+      });
+    } catch (_) {
+      setStatus('تعذر التحقق من الاشتراك، حاول مرة ثانية.');
+    }
+    return false;
   }
 
   logToggle.addEventListener('click', () => {
@@ -693,10 +718,6 @@
 
   saveStudioBtn.addEventListener('click', async () => {
     if (!currentResult) return;
-    if (inTelegram) {
-      setStatus('الحفظ ما يشتغل داخل تلجرام. اضغط "افتح في المتصفح" فوق وأعد المعالجة هناك.');
-      return;
-    }
     const filename = `tiktok_${currentResult.label}_${TARGET_FPS}fps.mp4`;
     const file = new File([currentResult.blob], filename, { type: 'video/mp4' });
 
@@ -710,6 +731,11 @@
       }
     }
 
+    if (inTelegram) {
+      setStatus('تلجرام على هذا الجهاز ما سمح بحفظ الفيديو من داخل التطبيق.');
+      return;
+    }
+
     const a = document.createElement('a');
     a.href = currentObjectUrl;
     a.download = filename;
@@ -721,6 +747,10 @@
 
   goBtn.addEventListener('click', async () => {
     if (!selectedFile || isProcessing) return;
+    goBtn.disabled = true;
+    const allowed = await checkAccess();
+    goBtn.disabled = false;
+    if (!allowed || isProcessing) return;
 
     isProcessing = true;
     cancelRequested = false;
