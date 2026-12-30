@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>تجهيز فيديو لتيك توك (FFmpeg محلي)</title>
+<title>تجهيز فيديو لتيك توك (60fps ثابتة)</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -124,14 +124,9 @@
     <option value="720" selected>720p (720×1280) — الأسرع والأكثر استقراراً</option>
     <option value="1080">1080p (1080×1920) — يحتاج ذاكرة جيدة</option>
   </select>
-  <p class="desc">معالجة FFmpeg تعطيك فريمات ثابتة (CFR) ومدة مطابقة وصوتاً سليماً، لكن 1080p أبطأ على الجوال.</p>
+  <p class="desc">إخراج MP4 بمعدل 60 إطاراً ثابتة (CFR) وصوت AAC ومطابقة دقيقة للمدة.</p>
 
-  <select id="fps">
-    <option value="30">30 إطار في الثانية (ثابتة)</option>
-    <option value="60" selected>60 إطار في الثانية (ثابتة CFR)</option>
-  </select>
-
-  <button id="go" disabled>ابدأ المعالجة</button>
+  <button id="go" disabled>ابدأ المعالجة (60fps ثابتة)</button>
 
   <div class="bar" id="bar"><div id="barFill"></div></div>
   <div id="status"></div>
@@ -140,14 +135,14 @@
 
   <div class="actions" id="actions">
     <button type="button" class="save-studio" id="saveStudio">حفظ في استوديو الصور (مشاركة / حفظ)</button>
-    <a id="dl" class="dl" download="tiktok.mp4">تنزيل كملف (احتياطي)</a>
+    <a id="dl" class="dl" download="tiktok_60fps.mp4">تنزيل كملف (احتياطي)</a>
   </div>
 
   <p class="warn">
     ملاحظات:
-    <br>• أول معالجة تحمّل محرك FFmpeg مرة واحدة، وقد تأخذ وقتاً حسب قوة الجهاز.
+    <br>• الإطارات مقفلة على 60fps ثابتة (CFR) عبر FFmpeg داخل جهازك.
+    <br>• أول معالجة تحمّل المحرك مرة واحدة، وقد تستغرق وقتاً حسب ذاكرة الجوال.
     <br>• لحفظ الفيديو في ألبوم الصور، اضغط "حفظ في استوديو الصور" ثم اختر "حفظ الفيديو".
-    <br>• تم استبعاد 4K و120fps من المعالجة المحلية لتفادي انهيار ذاكرة المتصفح.
   </p>
 </div>
 
@@ -155,6 +150,7 @@
   import { FFmpeg } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js';
   import { fetchFile, toBlobURL } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/dist/esm/index.js';
 
+  const TARGET_FPS = 60;
   const MAX_SECONDS = 45;
   const MAX_BYTES = 80 * 1024 * 1024;
   const CORE_VERSION = '0.12.6';
@@ -231,7 +227,7 @@
       }
       selectedFile = f;
       goBtn.disabled = false;
-      setStatus(`جاهز: ${duration.toFixed(1)} ثانية • ${(f.size / 1048576).toFixed(1)}MB`);
+      setStatus(`جاهز: ${duration.toFixed(1)} ثانية • ${(f.size / 1048576).toFixed(1)}MB • إخراج 60fps ثابتة`);
     };
 
     probe.onerror = () => {
@@ -259,7 +255,7 @@
 
   saveStudioBtn.addEventListener('click', async () => {
     if (!currentResult) return;
-    const filename = `tiktok_${currentResult.label}_${currentResult.fps}fps.mp4`;
+    const filename = `tiktok_${currentResult.label}_${TARGET_FPS}fps.mp4`;
     const file = new File([currentResult.blob], filename, { type: 'video/mp4' });
 
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -294,7 +290,6 @@
     setProgress(3);
     cleanupUrl();
 
-    const fps = Number($('fps').value);
     const is1080 = $('quality').value === '1080';
     const width = is1080 ? 1080 : 720;
     const height = is1080 ? 1920 : 1280;
@@ -309,19 +304,22 @@
       setStatus('جاري قراءة الفيديو في ذاكرة الجهاز...');
       await engine.writeFile(inputName, await fetchFile(selectedFile));
 
-      setStatus(`جاري المعالجة (${label} • ${fps}fps CFR)... لا تقفل الصفحة`);
+      setStatus(`جاري المعالجة (${label} • ${TARGET_FPS}fps CFR ثابتة)... لا تقفل الصفحة`);
       const vf = [
         `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
         `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
         'format=yuv420p',
-        `fps=${fps}`,
+        `fps=${TARGET_FPS}`,
       ].join(',');
 
       const code = await engine.exec([
+        '-fflags', '+genpts',
         '-i', inputName,
         '-vf', vf,
-        '-r', String(fps),
-        '-vsync', 'cfr',
+        '-r', String(TARGET_FPS),
+        '-fps_mode', 'cfr',
+        '-g', String(TARGET_FPS * 2),
+        '-keyint_min', String(TARGET_FPS),
         '-shortest',
         '-c:v', 'libx264',
         '-preset', 'ultrafast',
@@ -330,6 +328,7 @@
         '-pix_fmt', 'yuv420p',
         '-c:a', 'aac',
         '-b:a', '128k',
+        '-ar', '48000',
         '-movflags', '+faststart',
         outputName,
       ]);
@@ -343,18 +342,18 @@
 
       setProgress(100);
       currentObjectUrl = URL.createObjectURL(blob);
-      currentResult = { blob, label, fps };
+      currentResult = { blob, label, fps: TARGET_FPS };
 
       preview.src = currentObjectUrl;
       preview.muted = false;
       preview.style.display = 'block';
 
-      const filename = `tiktok_${label}_${fps}fps.mp4`;
+      const filename = `tiktok_${label}_${TARGET_FPS}fps.mp4`;
       dl.href = currentObjectUrl;
       dl.download = filename;
       actionsEl.style.display = 'flex';
 
-      setStatus(`تم التجهيز ✓ (${(blob.size / 1048576).toFixed(1)}MB • ${fps}fps CFR • MP4 مع الصوت)`);
+      setStatus(`تم التجهيز ✓ (${(blob.size / 1048576).toFixed(1)}MB • ${TARGET_FPS}fps CFR ثابتة • MP4 مع الصوت)`);
 
       try { await engine.deleteFile(inputName); } catch (_) {}
       try { await engine.deleteFile(outputName); } catch (_) {}
