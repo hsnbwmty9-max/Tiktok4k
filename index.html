@@ -319,6 +319,7 @@
   let isProcessing = false;
   let cancelRequested = false;
   let processStartTime = 0;
+  let probeLines = null;
 
   function setStatus(msg) {
     statusEl.textContent = msg;
@@ -520,7 +521,10 @@
       const elapsed = formatElapsed(performance.now() - processStartTime);
       setStatus(`جاري الترميز (${Math.round(pct)}%) • الوقت المنقضي: ${elapsed}`);
     });
-    ffmpeg.on('log', ({ message }) => appendLog(message));
+    ffmpeg.on('log', ({ message }) => {
+      appendLog(message);
+      if (probeLines) probeLines.push(message);
+    });
 
     const base = `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist/esm`;
     const jsUrl = `${base}/ffmpeg-core.js`;
@@ -631,6 +635,7 @@
       const code = await engine.exec([
         '-i', inputName,
         '-vf', vf,
+        '-r', String(TARGET_FPS),
         '-g', String(TARGET_FPS * 2),
         '-shortest',
         '-c:v', 'libx264',
@@ -655,6 +660,11 @@
         throw new Error(`فشلت المعالجة (كود ${code}). افتح السجل لمعرفة السبب.`);
       }
 
+      probeLines = [];
+      await engine.exec(['-i', outputName]);
+      const measuredFps = parseFfmpegStreamInfo(probeLines).fps;
+      probeLines = null;
+
       const data = await engine.readFile(outputName);
       const blob = new Blob([data], { type: 'video/mp4' });
 
@@ -669,7 +679,7 @@
       preview.onloadedmetadata = () => {
         outInfo.style.display = 'block';
         $('outRes').textContent = formatQualityLabel(preview.videoWidth || width, preview.videoHeight || height);
-        $('outFps').textContent = `${TARGET_FPS} fps (CFR)`;
+        $('outFps').textContent = measuredFps ? `${measuredFps} fps` : 'غير معروف';
         $('outDur').textContent = `${(preview.duration || 0).toFixed(1)} ثانية`;
         $('outSize').textContent = `${(blob.size / 1048576).toFixed(1)} MB`;
       };
@@ -680,7 +690,8 @@
       actionsEl.style.display = 'flex';
 
       const elapsed = formatElapsed(performance.now() - processStartTime);
-      setStatus(`تم التجهيز ✓ (${elapsed} • ${(blob.size / 1048576).toFixed(1)}MB • ${TARGET_FPS}fps)`);
+      const fpsWarn = measuredFps && Math.abs(measuredFps - TARGET_FPS) > 0.5 ? '\n⚠ الناتج مو 60 فريم، جرّب مرة ثانية أو أرسل الملف' : '';
+      setStatus(`تم التجهيز ✓ (${elapsed} • ${(blob.size / 1048576).toFixed(1)}MB • ${measuredFps || '?'}fps)` + fpsWarn);
 
       try { await engine.deleteFile(inputName); } catch (_) {}
       try { await engine.deleteFile(outputName); } catch (_) {}
