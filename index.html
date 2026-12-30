@@ -251,8 +251,8 @@
 
   <div class="controls">
     <select id="quality">
-      <option value="720" selected>720p (720×1280) — الأسرع والأكثر استقراراً</option>
-      <option value="1080">1080p (1080×1920) — جودة أعلى (أبطأ)</option>
+      <option value="720">720p (720×1280) — أسرع</option>
+      <option value="1080" selected>1080p (1080×1920) — أعلى جودة (أبطأ)</option>
     </select>
 
     <select id="fitMode">
@@ -758,13 +758,13 @@
 
       const vf = fitMode === 'crop'
         ? [
-            `scale=${width}:${height}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=fast_bilinear`,
+            `scale=${width}:${height}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos`,
             `crop=${width}:${height}`,
             'format=yuv420p',
             `fps=${TARGET_FPS}`,
           ].join(',')
         : [
-            `scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear`,
+            `scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos`,
             `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
             'format=yuv420p',
             `fps=${TARGET_FPS}`,
@@ -783,13 +783,13 @@
         '-g', String(TARGET_FPS * 2),
         
         '-c:v', 'libx264',
-        '-preset', 'ultrafast',
+        '-preset', 'veryfast',
         '-threads', '1',
-        '-crf', is1080 ? '22' : '24',
+        '-crf', is1080 ? '17' : '19',
         '-profile:v', 'high',
         '-pix_fmt', 'yuv420p',
         '-c:a', 'aac',
-        '-b:a', '128k',
+        '-b:a', '192k',
         '-ar', '48000',
         '-movflags', '+faststart',
         outputName,
