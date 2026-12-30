@@ -210,6 +210,13 @@
     font-size: 14px;
   }
   .warn { color: #fbbf24; font-size: 12.5px; margin-top: 16px; line-height: 1.75; }
+  .wait-box { display: none; margin-top: 14px; text-align: center; }
+  .counter { font-size: 46px; font-weight: 800; color: #a78bfa; font-variant-numeric: tabular-nums; direction: ltr; }
+  .game-title { font-size: 13px; color: #d1d5db; margin: 4px 0 8px; }
+  #snake { width: 100%; max-width: 320px; background: #111118; border: 3px solid #ef4444; border-radius: 6px; touch-action: none; }
+  .pad { direction: ltr; display: grid; grid-template-columns: repeat(3, 70px); gap: 8px; justify-content: center; margin-top: 8px; }
+  .pad button { height: 48px; border: 0; border-radius: 12px; background: #232330; color: #fff; font-size: 19px; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+  .pad #again { grid-area: 2 / 2; background: #7c5cff; font-size: 13px; font-weight: 700; }
 </style>
 </head>
 <body>
@@ -253,8 +260,21 @@
     <button type="button" id="cancel">إلغاء</button>
   </div>
 
-  <div class="bar" id="bar"><div id="barFill"></div></div>
   <div id="status"></div>
+
+  <div class="wait-box" id="waitBox">
+    <div class="bar" id="bar"><div id="barFill"></div></div>
+    <div class="counter" id="counter">0 / 100</div>
+    <div class="game-title">كُل التفاح وأنت تنتظر • نقاطك: <strong id="score">0</strong> <span id="gameMsg"></span></div>
+    <canvas id="snake" width="360" height="360"></canvas>
+    <div class="pad">
+      <button type="button" data-d="0,-1" style="grid-area:1/2">▲</button>
+      <button type="button" data-d="-1,0" style="grid-area:2/1">◀</button>
+      <button type="button" id="again">من جديد</button>
+      <button type="button" data-d="1,0" style="grid-area:2/3">▶</button>
+      <button type="button" data-d="0,1" style="grid-area:3/2">▼</button>
+    </div>
+  </div>
 
   <button type="button" class="log-toggle" id="logToggle">إظهار / إخفاء سجل FFmpeg</button>
   <div class="log-box" id="logBox"></div>
@@ -335,6 +355,104 @@
 
   function setProgress(pct) {
     barFill.style.width = Math.max(0, Math.min(100, Math.round(pct))) + '%';
+  }
+
+  // العداد واللعبة
+  let shown = 0, goal = 0, encoding = false, score = 0;
+  let countTimer = null, snakeTimer = null;
+  let worm, apple, dir, nextDir;
+  const board = $('snake').getContext('2d');
+  const N = 18, S = 20;
+
+  function cell(p, color) { board.fillStyle = color; board.fillRect(p[0] * S + 1, p[1] * S + 1, S - 2, S - 2); }
+
+  function drawSnake() {
+    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+      board.fillStyle = (i + j) % 2 ? '#262636' : '#17171f';
+      board.fillRect(i * S, j * S, S, S);
+    }
+    cell(apple, '#ef4444');
+    worm.forEach((p, i) => cell(p, i ? '#22c55e' : '#a3e635'));
+  }
+
+  function newApple() {
+    do apple = [Math.random() * N | 0, Math.random() * N | 0];
+    while (worm.some((p) => p[0] === apple[0] && p[1] === apple[1]));
+  }
+
+  function startSnake() {
+    clearTimeout(snakeTimer);
+    worm = [[5, 9], [4, 9], [3, 9]];
+    dir = nextDir = [1, 0];
+    score = 0;
+    $('score').textContent = '0';
+    $('gameMsg').textContent = '';
+    newApple();
+    drawSnake();
+    snakeTimer = setTimeout(stepSnake, 700);
+  }
+
+  function stepSnake() {
+    dir = nextDir;
+    const head = [worm[0][0] + dir[0], worm[0][1] + dir[1]];
+    const eat = head[0] === apple[0] && head[1] === apple[1];
+    const body = eat ? worm : worm.slice(0, -1);
+    if (head[0] < 0 || head[1] < 0 || head[0] >= N || head[1] >= N || body.some((p) => p[0] === head[0] && p[1] === head[1])) {
+      $('gameMsg').textContent = '• ماتت الدودة 💀';
+      return;
+    }
+    worm.unshift(head);
+    if (eat) { $('score').textContent = ++score; newApple(); } else worm.pop();
+    drawSnake();
+    snakeTimer = setTimeout(stepSnake, Math.max(100, 210 - score * 4));
+  }
+
+  function turn(x, y) { if (x !== -dir[0] || y !== -dir[1]) nextDir = [x, y]; }
+
+  document.querySelectorAll('[data-d]').forEach((b) =>
+    b.addEventListener('pointerdown', () => turn(...b.dataset.d.split(',').map(Number))));
+  $('again').addEventListener('click', startSnake);
+
+  let touchX = 0, touchY = 0;
+  $('snake').addEventListener('pointerdown', (e) => { touchX = e.clientX; touchY = e.clientY; });
+  $('snake').addEventListener('pointerup', (e) => {
+    const x = e.clientX - touchX, y = e.clientY - touchY;
+    if (Math.hypot(x, y) < 20) return;
+    if (Math.abs(x) > Math.abs(y)) turn(Math.sign(x), 0); else turn(0, Math.sign(y));
+  });
+
+  function renderCount() {
+    $('counter').textContent = `${shown} / 100`;
+    setProgress(shown);
+  }
+
+  function startWait() {
+    stopWait();
+    shown = 0; goal = 0; encoding = false;
+    $('waitBox').style.display = 'block';
+    renderCount();
+    let ticks = 0;
+    countTimer = setInterval(() => {
+      ticks++;
+      // قبل التوليد: يصعد بالتدريج ويبطؤ كل ما قرب من 50
+      const every = shown < 30 ? 3 : shown < 42 ? 8 : 25;
+      if (!encoding && goal < 49 && ticks % every === 0) goal++;
+      if (shown < goal) { shown++; renderCount(); }
+    }, 100);
+    startSnake();
+    $('waitBox').scrollIntoView({ behavior: 'smooth' });
+  }
+
+  function stopWait() {
+    clearInterval(countTimer);
+    clearTimeout(snakeTimer);
+    $('waitBox').style.display = 'none';
+  }
+
+  // يكمل العد إلى 50 قبل بدء التوليد
+  async function countToFifty() {
+    goal = 50;
+    while (shown < 50 && !cancelRequested) await new Promise((r) => setTimeout(r, 100));
   }
 
   function cleanupUrl() {
@@ -518,9 +636,9 @@
     const engine = new FFmpeg();
     ffmpeg = engine;
     engine.on('progress', ({ progress }) => {
-      const pct = 10 + Math.max(0, Math.min(1, progress)) * 85;
-      setProgress(pct);
-      setStatus(`جاري الترميز (${Math.round(pct)}%) • الوقت المنقضي: ${formatElapsed(performance.now() - processStartTime)}`);
+      if (!encoding) return;
+      goal = Math.max(goal, Math.floor(50 + Math.max(0, Math.min(1, progress)) * 49));
+      setStatus(`جاري التوليد... الوقت المنقضي: ${formatElapsed(performance.now() - processStartTime)}`);
     });
     engine.on('log', ({ message }) => {
       appendLog(message);
@@ -598,8 +716,8 @@
     logToggle.style.display = 'inline-block';
     logLines = [];
     logBox.textContent = '';
-    setProgress(3);
     cleanupUrl();
+    startWait();
 
     const is1080 = $('quality').value === '1080';
     const width = is1080 ? 1080 : 720;
@@ -632,6 +750,12 @@
             `fps=${TARGET_FPS}`,
           ].join(',');
 
+      setStatus('جاري التحضير للتوليد...');
+      await countToFifty();
+      if (cancelRequested) throw new Error('تم إلغاء المعالجة.');
+      encoding = true;
+      setStatus('جاري التوليد...');
+
       const code = await engine.exec([
         '-i', inputName,
         '-vf', vf,
@@ -661,6 +785,7 @@
         throw new Error(`فشلت المعالجة (كود ${code}). افتح السجل لمعرفة السبب.`);
       }
 
+      encoding = false;
       probeLines = [];
       await engine.exec(['-i', outputName]);
       const measuredFps = parseFfmpegStreamInfo(probeLines).fps;
@@ -669,7 +794,8 @@
       const data = await engine.readFile(outputName);
       const blob = new Blob([data], { type: 'video/mp4' });
 
-      setProgress(100);
+      shown = goal = 100;
+      renderCount();
       currentObjectUrl = URL.createObjectURL(blob);
       currentResult = { blob, label, fps: TARGET_FPS };
 
@@ -704,6 +830,7 @@
       goBtn.disabled = !selectedFile;
       cancelBtn.style.display = 'none';
       bar.style.display = 'none';
+      stopWait();
     }
   });
 </script>
