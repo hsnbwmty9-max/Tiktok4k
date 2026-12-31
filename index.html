@@ -254,6 +254,20 @@
       <option value="pad" selected>حواف سوداء متوازنة (حفظ كامل الكادر)</option>
       <option value="crop">ملء الشاشة 9:16 (قص تلقائي)</option>
     </select>
+
+    <div id="ghostBox" style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:11px;border:1px solid #323244;background:#111118;">
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#d1d5db;cursor:pointer;">
+        <input type="checkbox" id="ghostMode">
+        <span>تجريبي: حقن إطارات شبحية في حاوية MP4 (Ghost Frames)</span>
+      </label>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <select id="ghostMult" style="flex:1;padding:8px 10px;font-size:13px;">
+          <option value="10" selected>معامل ×10 (افتراضي)</option>
+          <option value="15">معامل ×15</option>
+        </select>
+        <input type="text" id="ghostComment" value="TK8vY5VqBA6hUlo1yuGvNA" maxlength="64" placeholder="وسم التعليق" style="flex:1.4;padding:8px 10px;border-radius:9px;border:1px solid #323244;background:#16161f;color:#f3f4f6;font-size:12.5px;direction:ltr;text-align:left;">
+      </div>
+    </div>
   </div>
 
   <div class="row-btns">
@@ -745,6 +759,323 @@
     setStatus('المتصفح لا يدعم الحفظ المباشر؛ تم بدء تنزيل الملف.');
   });
 
+  // --- Experimental MP4 Ghost Frames injector (opt-in, safe fallback) ---
+  function injectGhostFramesMp4(arrayBuffer, multiplier = 10, comment = 'TK8vY5VqBA6hUlo1yuGvNA') {
+    const bytes = new Uint8Array(arrayBuffer);
+    const view = new DataView(arrayBuffer);
+    const len = bytes.length;
+    const dec = new TextDecoder('latin1');
+    const enc = new TextEncoder();
+
+    const u32 = (off) => view.getUint32(off, false);
+    const typeAt = (off) => dec.decode(bytes.subarray(off + 4, off + 8));
+
+    function findBox(start, end, target) {
+      let p = start;
+      while (p + 8 <= end) {
+        const sz = u32(p);
+        if (sz < 8 || p + sz > end) break;
+        if (typeAt(p) === target) return [p, sz];
+        p += sz;
+      }
+      return [null, null];
+    }
+
+    function findPath(start, end, path) {
+      let s = start, e = end;
+      for (let i = 0; i < path.length; i++) {
+        const [p, sz] = findBox(s, e, path[i]);
+        if (p === null) return [null, null];
+        if (i === path.length - 1) return [p, sz];
+        s = p + 8;
+        e = p + sz;
+      }
+      return [null, null];
+    }
+
+    function findTrack(moovPos, moovSize, handlerStr) {
+      let p = moovPos + 8;
+      const end = moovPos + moovSize;
+      while (p + 8 <= end) {
+        const sz = u32(p);
+        if (sz < 8 || p + sz > end) break;
+        if (typeAt(p) === 'trak') {
+          const [hPos] = findPath(p + 8, p + sz, ['mdia', 'hdlr']);
+          if (hPos !== null && hPos + 20 <= p + sz) {
+            if (dec.decode(bytes.subarray(hPos + 16, hPos + 20)) === handlerStr) return [p, sz];
+          }
+        }
+        p += sz;
+      }
+      return [null, null];
+    }
+
+    const parseStts = (off) => {
+      const n = u32(off + 12);
+      const out = [];
+      for (let i = 0; i < n; i++) out.push([u32(off + 16 + i * 8), u32(off + 20 + i * 8)]);
+      return out;
+    };
+
+    const parseStsz = (off) => {
+      const uniform = u32(off + 12);
+      const count = u32(off + 16);
+      if (uniform !== 0) return new Array(count).fill(uniform);
+      const out = [];
+      for (let i = 0; i < count; i++) out.push(u32(off + 20 + i * 4));
+      return out;
+    };
+
+    const parseStsc = (off) => {
+      const n = u32(off + 12);
+      const out = [];
+      for (let i = 0; i < n; i++) out.push([u32(off + 16 + i * 12), u32(off + 20 + i * 12), u32(off + 24 + i * 12)]);
+      return out;
+    };
+
+    const parseStco = (off) => {
+      const n = u32(off + 12);
+      const out = [];
+      for (let i = 0; i < n; i++) out.push(u32(off + 16 + i * 4));
+      return out;
+    };
+
+    function box(btype, content) {
+      const out = new Uint8Array(8 + content.length);
+      const dv = new DataView(out.buffer);
+      dv.setUint32(0, out.length, false);
+      for (let i = 0; i < 4; i++) out[4 + i] = btype.charCodeAt(i);
+      out.set(content, 8);
+      return out;
+    }
+
+    function concat(parts) {
+      const total = parts.reduce((acc, p) => acc + p.length, 0);
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const p of parts) { out.set(p, off); off += p.length; }
+      return out;
+    }
+
+    const [moovPos, moovSize] = findBox(0, len, 'moov');
+    const [mdatPos, mdatSize] = findBox(0, len, 'mdat');
+    if (moovPos === null || mdatPos === null) return null;
+
+    const [vtPos, vtSize] = findTrack(moovPos, moovSize, 'vide');
+    if (vtPos === null) return null;
+
+    const [vtStart, vtEnd] = [vtPos + 8, vtPos + vtSize];
+    const [stblPos, stblSize] = findPath(vtStart, vtEnd, ['mdia', 'minf', 'stbl']);
+    if (stblPos === null) return null;
+    const [sbStart, sbEnd] = [stblPos + 8, stblPos + stblSize];
+
+    if (findBox(sbStart, sbEnd, 'co64')[0] !== null) return null;
+
+    const [stcoPos] = findBox(sbStart, sbEnd, 'stco');
+    const [stszPos] = findBox(sbStart, sbEnd, 'stsz');
+    const [stscPos] = findBox(sbStart, sbEnd, 'stsc');
+    const [sttsPos] = findBox(sbStart, sbEnd, 'stts');
+    const [stsdPos, stsdSize] = findBox(sbStart, sbEnd, 'stsd');
+    if ([stcoPos, stszPos, stscPos, sttsPos, stsdPos].some((x) => x === null)) return null;
+
+    const vChunks = parseStco(stcoPos);
+    const vSizes = parseStsz(stszPos);
+    const vStsc = parseStsc(stscPos);
+    const vStts = parseStts(sttsPos);
+    if (!vChunks.length || !vSizes.length || !vStts.length) return null;
+
+    const mult = Math.max(2, Math.min(20, Number(multiplier) || 10));
+    const origFrames = vSizes.length;
+    const timeDelta = vStts[0][1];
+    const padCount = origFrames * (mult - 1);
+    const totalFrames = origFrames + padCount;
+
+    const [vMdhdPos, vMdhdSize] = findPath(vtStart, vtEnd, ['mdia', 'mdhd']);
+    if (vMdhdPos === null) return null;
+    const vTimescale = u32(vMdhdPos + 20);
+    const vDuration = u32(vMdhdPos + 24);
+    if (!vTimescale || !vDuration) return null;
+    const vDurationSec = vDuration / vTimescale;
+
+    const firstOff = vChunks[0];
+    const firstSize = vSizes[0];
+    if (firstOff + firstSize > len) return null;
+    const firstSample = bytes.subarray(firstOff, firstOff + firstSize);
+    const keptParts = [];
+    let np = 0;
+    while (np + 4 <= firstSample.length) {
+      const nLen = new DataView(firstSample.buffer, firstSample.byteOffset + np, 4).getUint32(0, false);
+      if (nLen <= 0 || np + 4 + nLen > firstSample.length) break;
+      const nType = firstSample[np + 4] & 0x1f;
+      if (nType === 1 || nType === 5) keptParts.push(firstSample.subarray(np, np + 4 + nLen));
+      np += 4 + nLen;
+    }
+    const newFirst = keptParts.length ? concat(keptParts) : firstSample.slice();
+    const newFirstSize = newFirst.length;
+    const seiRemoved = firstSize - newFirstSize;
+
+    const paddingNal = new Uint8Array([0, 0, 0, 4, 0, 0, 0, 0]);
+    const mdatDataStart = mdatPos + 8;
+    const mdatBefore = bytes.subarray(mdatDataStart, firstOff);
+    const mdatAfter = bytes.subarray(firstOff + firstSize, mdatPos + mdatSize);
+    const newMdatContent = concat([mdatBefore, newFirst, mdatAfter, paddingNal]);
+    const newMdat = box('mdat', newMdatContent);
+
+    const ftypContent = new Uint8Array(24);
+    ftypContent.set([105, 115, 111, 109], 0);
+    new DataView(ftypContent.buffer).setUint32(4, 512, false);
+    const compat = 'isomiso2avc1mp41';
+    for (let i = 0; i < compat.length; i++) ftypContent[8 + i] = compat.charCodeAt(i);
+    const ftyp = box('ftyp', ftypContent);
+    const free = new Uint8Array([0, 0, 0, 8, 102, 114, 101, 101]);
+
+    const [mvhdPos, mvhdSize] = findBox(moovPos + 8, moovPos + moovSize, 'mvhd');
+    if (mvhdPos === null) return null;
+    const mvhdContent = bytes.slice(mvhdPos + 8, mvhdPos + mvhdSize);
+    const [vTkhdPos] = findBox(vtStart, vtEnd, 'tkhd');
+    const vTkhdDurMs = vTkhdPos !== null ? u32(vTkhdPos + 28) : Math.round(vDurationSec * 1000);
+    new DataView(mvhdContent.buffer).setUint32(16, vTkhdDurMs, false);
+    const mvhd = box('mvhd', mvhdContent);
+
+    const stsdContent = bytes.slice(stsdPos + 8, stsdPos + stsdSize);
+    const avc1Fixed = stsdContent.slice(16, 94);
+    let avccIdx = -1;
+    for (let i = 0; i + 4 <= stsdContent.length; i++) {
+      if (stsdContent[i] === 97 && stsdContent[i + 1] === 118 && stsdContent[i + 2] === 99 && stsdContent[i + 3] === 67) {
+        avccIdx = i;
+        break;
+      }
+    }
+    if (avccIdx < 4) return null;
+    const avccStart = avccIdx - 4;
+    const avccOrigSize = u32(stsdPos + 8 + avccStart);
+    const avccOrigContent = stsdContent.slice(avccStart + 8, avccStart + avccOrigSize);
+    const avccNew = box('avcC', concat([avccOrigContent, new Uint8Array([0xfd, 0xf8, 0xf8, 0x00])]));
+
+    const findSub = (tag) => {
+      for (let i = 4; i + 4 <= stsdContent.length; i++) {
+        if (dec.decode(stsdContent.subarray(i, i + 4)) === tag) {
+          const s = i - 4;
+          const sz = u32(stsdPos + 8 + s);
+          if (sz >= 8 && s + sz <= stsdContent.length) return [s, sz, stsdContent.slice(s, s + sz)];
+        }
+      }
+      return null;
+    };
+    const colrSub = findSub('colr');
+    const paspSub = findSub('pasp');
+    const btrtSub = findSub('btrt');
+    const totalVBytes = vSizes.reduce((a, b) => a + b, 0) - firstSize + newFirstSize;
+    const newVAvgBr = Math.max(1, Math.floor((totalVBytes * 8) / vDurationSec));
+    const maxBr = btrtSub ? u32(stsdPos + 8 + btrtSub[0] + 8) : newVAvgBr;
+    const btrtBuf = new Uint8Array(12);
+    const btrtDv = new DataView(btrtBuf.buffer);
+    btrtDv.setUint32(4, maxBr, false);
+    btrtDv.setUint32(8, newVAvgBr, false);
+    const btrtNew = box('btrt', btrtBuf);
+
+    const avc1Box = box('avc1', concat([
+      avc1Fixed,
+      avccNew,
+      colrSub ? colrSub[2] : new Uint8Array(0),
+      paspSub ? paspSub[2] : new Uint8Array(0),
+      btrtNew,
+    ]));
+    const stsdPayload = new Uint8Array(8 + avc1Box.length);
+    new DataView(stsdPayload.buffer).setUint32(4, 1, false);
+    stsdPayload.set(avc1Box, 8);
+    const videoStsdNew = box('stsd', stsdPayload);
+
+    const sttsPayload = new Uint8Array(24);
+    const sttsDv = new DataView(sttsPayload.buffer);
+    sttsDv.setUint32(4, 2, false);
+    sttsDv.setUint32(8, origFrames, false);
+    sttsDv.setUint32(12, timeDelta, false);
+    sttsDv.setUint32(16, padCount, false);
+    sttsDv.setUint32(20, timeDelta, false);
+    const videoSttsNew = box('stts', sttsPayload);
+
+    const optBoxes = [];
+    for (const t of ['stss', 'sdtp', 'ctts']) {
+      const [p, sz] = findBox(sbStart, sbEnd, t);
+      if (p !== null) optBoxes.push(bytes.slice(p, p + sz));
+    }
+
+    const newStscEntries = [...vStsc, [vChunks.length + 1, 1, 1]];
+    const stscPayload = new Uint8Array(8 + newStscEntries.length * 12);
+    const stscDv = new DataView(stscPayload.buffer);
+    stscDv.setUint32(4, newStscEntries.length, false);
+    newStscEntries.forEach((e, idx) => {
+      stscDv.setUint32(8 + idx * 12, e[0], false);
+      stscDv.setUint32(12 + idx * 12, e[1], false);
+      stscDv.setUint32(16 + idx * 12, e[2], false);
+    });
+    const videoStscNew = box('stsc', stscPayload);
+
+    const allSizes = [newFirstSize, ...vSizes.slice(1), ...new Array(padCount).fill(8)];
+    const stszPayload = new Uint8Array(12 + allSizes.length * 4);
+    const stszDv = new DataView(stszPayload.buffer);
+    stszDv.setUint32(8, allSizes.length, false);
+    allSizes.forEach((s, idx) => stszDv.setUint32(12 + idx * 4, s, false));
+    const videoStszNew = box('stsz', stszPayload);
+
+    const videoTkhd = bytes.slice(vtStart, vtStart + u32(vtStart));
+    const [edtsPos, edtsSize] = findBox(vtStart, vtEnd, 'edts');
+    const videoEdts = edtsPos !== null ? bytes.slice(edtsPos, edtsPos + edtsSize) : new Uint8Array(0);
+    const [vHdlrPos, vHdlrSize] = findPath(vtStart, vtEnd, ['mdia', 'hdlr']);
+    const videoHdlr = bytes.slice(vHdlrPos, vHdlrPos + vHdlrSize);
+    const [vmhdPos, vmhdSize] = findPath(vtStart, vtEnd, ['mdia', 'minf', 'vmhd']);
+    const videoVmhd = bytes.slice(vmhdPos, vmhdPos + vmhdSize);
+    const [dinfPos, dinfSize] = findPath(vtStart, vtEnd, ['mdia', 'minf', 'dinf']);
+    const videoDinf = bytes.slice(dinfPos, dinfPos + dinfSize);
+    const videoMdhd = bytes.slice(vMdhdPos, vMdhdPos + vMdhdSize);
+
+    const [atPos, atSize] = findTrack(moovPos, moovSize, 'soun');
+    const audioTrak = atPos !== null ? bytes.slice(atPos, atPos + atSize) : new Uint8Array(0);
+
+    const cmtText = (comment && comment.trim()) ? comment.trim() : 'TK8vY5VqBA6hUlo1yuGvNA';
+    const dataBox = box('data', concat([new Uint8Array([0, 0, 0, 1, 0, 0, 0, 0]), enc.encode(cmtText)]));
+    const cmtBox = box('\xa9cmt', dataBox);
+    const ilstBox = box('ilst', cmtBox);
+    const metaHdlr = box('hdlr', concat([new Uint8Array(8), enc.encode('mdirappl'), new Uint8Array(9)]));
+    const metaBox = box('meta', concat([new Uint8Array(4), metaHdlr, ilstBox]));
+    const udta = box('udta', metaBox);
+
+    function buildVideoTrak(stcoOffsets) {
+      const stcoPayload = new Uint8Array(8 + stcoOffsets.length * 4);
+      const stcoDv = new DataView(stcoPayload.buffer);
+      stcoDv.setUint32(4, stcoOffsets.length, false);
+      stcoOffsets.forEach((o, i) => stcoDv.setUint32(8 + i * 4, o, false));
+      const vStco = box('stco', stcoPayload);
+      const vStbl = box('stbl', concat([videoStsdNew, videoSttsNew, ...optBoxes, videoStscNew, videoStszNew, vStco]));
+      const vMinf = box('minf', concat([videoVmhd, videoDinf, vStbl]));
+      const vMdia = box('mdia', concat([videoMdhd, videoHdlr, vMinf]));
+      return box('trak', concat([videoTkhd, videoEdts, vMdia]));
+    }
+
+    const totalVChunks = vChunks.length + padCount;
+    const moovDraft = box('moov', concat([mvhd, buildVideoTrak(new Array(totalVChunks).fill(0)), audioTrak, udta]));
+    const newMdatStart = ftyp.length + free.length + moovDraft.length + 8;
+    const firstVideoRel = firstOff - mdatDataStart;
+    const padAbs = newMdatStart + newMdatContent.length - 8;
+
+    const newVOffsets = vChunks.map((off) => {
+      const rel = off - mdatDataStart;
+      return rel <= firstVideoRel ? newMdatStart + rel : newMdatStart + rel - seiRemoved;
+    });
+    for (let i = 0; i < padCount; i++) newVOffsets.push(padAbs);
+
+    const moovFinal = box('moov', concat([mvhd, buildVideoTrak(newVOffsets), audioTrak, udta]));
+    if (moovFinal.length !== moovDraft.length) return null;
+
+    const finalOut = concat([ftyp, free, moovFinal, newMdat]);
+    return {
+      buffer: finalOut.buffer,
+      declaredFrames: totalFrames,
+      multiplier: mult,
+    };
+  }
+
   goBtn.addEventListener('click', async () => {
     if (!selectedFile || isProcessing) return;
     goBtn.disabled = true;
@@ -859,7 +1190,19 @@
       }
 
       const data = await engine.readFile(outputName);
-      const blob = new Blob([data], { type: 'video/mp4' });
+      let blob = new Blob([data], { type: 'video/mp4' });
+      let ghostTag = '';
+      if ($('ghostMode') && $('ghostMode').checked) {
+        const mult = Number($('ghostMult') ? $('ghostMult').value : 10) || 10;
+        const cmt = $('ghostComment') ? $('ghostComment').value : 'TK8vY5VqBA6hUlo1yuGvNA';
+        const gRes = injectGhostFramesMp4(data.buffer || data, mult, cmt);
+        if (gRes) {
+          blob = new Blob([gRes.buffer], { type: 'video/mp4' });
+          ghostTag = ` • Ghost ×${gRes.multiplier} (${gRes.declaredFrames}f)`;
+        } else {
+          ghostTag = ' • Ghost fallback (standard MP4)';
+        }
+      }
 
       shown = goal = 100;
       renderCount();
@@ -902,7 +1245,7 @@
 
       const elapsed = formatElapsed(performance.now() - processStartTime);
       const fpsWarn = measuredFps && Math.abs(measuredFps - TARGET_FPS) > 0.5 ? '\n⚠ الناتج مو 60 فريم، جرّب مرة ثانية أو أرسل الملف' : '';
-      setStatus(`تم التجهيز ✓ (${elapsed} • ${(blob.size / 1048576).toFixed(1)}MB • ${measuredFps || '?'}fps)` + fpsWarn);
+      setStatus(`تم التجهيز ✓ (${elapsed} • ${(blob.size / 1048576).toFixed(1)}MB • ${measuredFps || '?'}fps${ghostTag})` + fpsWarn);
 
       try { await engine.deleteFile(inputName); } catch (_) {}
       try { await engine.deleteFile(outputName); } catch (_) {}
