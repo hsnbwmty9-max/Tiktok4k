@@ -258,13 +258,20 @@
     <div id="ghostBox" style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:11px;border:1px solid #323244;background:#111118;">
       <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#d1d5db;cursor:pointer;">
         <input type="checkbox" id="ghostMode">
-        <span>تجريبي: حقن 1000 إطار شبحي في حاوية MP4 (+1000 Ghost Frames)</span>
+        <span>تجريبي: حقن إطارات شبحية في حاوية MP4 (100 – 10000)</span>
       </label>
       <div style="display:flex;gap:8px;align-items:center;">
         <select id="ghostMult" style="flex:1;padding:8px 10px;font-size:13px;">
-          <option value="ghost1000" selected>1000 إطار شبحي (+1000 frames)</option>
+          <option value="100">+100 إطار شبحي</option>
+          <option value="500">+500 إطار شبحي</option>
+          <option value="1000" selected>+1000 إطار شبحي</option>
+          <option value="2500">+2500 إطار شبحي</option>
+          <option value="5000">+5000 إطار شبحي</option>
+          <option value="10000">+10000 إطار شبحي</option>
+          <option value="custom">مخصص (100–10000)</option>
         </select>
-        <input type="text" id="ghostComment" value="TK8vY5VqBA6hUlo1yuGvNA" maxlength="64" placeholder="وسم التعليق" style="flex:1.4;padding:8px 10px;border-radius:9px;border:1px solid #323244;background:#16161f;color:#f3f4f6;font-size:12.5px;direction:ltr;text-align:left;">
+        <input type="number" id="ghostCount" value="1000" min="100" max="10000" step="1" style="width:92px;padding:8px 8px;border-radius:9px;border:1px solid #323244;background:#16161f;color:#f3f4f6;font-size:12.5px;direction:ltr;text-align:center;">
+        <input type="text" id="ghostComment" value="TK8vY5VqBA6hUlo1yuGvNA" maxlength="64" placeholder="وسم التعليق" style="flex:1.2;padding:8px 10px;border-radius:9px;border:1px solid #323244;background:#16161f;color:#f3f4f6;font-size:12.5px;direction:ltr;text-align:left;">
       </div>
     </div>
   </div>
@@ -755,7 +762,7 @@
     setStatus('المتصفح لا يدعم الحفظ المباشر؛ تم بدء تنزيل الملف.');
   });
 
-  // --- Experimental MP4 Ghost Frames injector: +1000 ghost frames (opt-in, safe fallback) ---
+  // --- Experimental MP4 Ghost Frames injector: 100..10000 ghost frames (opt-in, safe fallback) ---
   function injectGhostFramesMp4(arrayBuffer, ghostFrames = 1000, comment = 'TK8vY5VqBA6hUlo1yuGvNA') {
     const bytes = new Uint8Array(arrayBuffer);
     const view = new DataView(arrayBuffer);
@@ -880,9 +887,12 @@
     const vStts = parseStts(sttsPos);
     if (!vChunks.length || !vSizes.length || !vStts.length) return null;
 
+    const requestedPad = Number(ghostFrames);
+    const padCount = Number.isFinite(requestedPad)
+      ? Math.max(100, Math.min(10000, Math.round(requestedPad)))
+      : 1000;
     const origFrames = vSizes.length;
     const timeDelta = vStts[0][1];
-    const padCount = 1000;
     const totalFrames = origFrames + padCount;
 
     const [vMdhdPos, vMdhdSize] = findPath(vtStart, vtEnd, ['mdia', 'mdhd']);
@@ -1101,6 +1111,21 @@
     };
   }
 
+  if ($('ghostMult') && $('ghostCount')) {
+    $('ghostMult').addEventListener('change', () => {
+      if ($('ghostMult').value !== 'custom') {
+        $('ghostCount').value = $('ghostMult').value;
+      }
+      $('ghostCount').focus();
+    });
+    $('ghostCount').addEventListener('change', () => {
+      const n = Math.max(100, Math.min(10000, Math.round(Number($('ghostCount').value) || 1000)));
+      $('ghostCount').value = String(n);
+      const opts = Array.from($('ghostMult').options).map((o) => o.value);
+      $('ghostMult').value = opts.includes(String(n)) ? String(n) : 'custom';
+    });
+  }
+
   goBtn.addEventListener('click', async () => {
     if (!selectedFile || isProcessing) return;
     goBtn.disabled = true;
@@ -1218,11 +1243,14 @@
       let blob = new Blob([data], { type: 'video/mp4' });
       let ghostTag = '';
       if ($('ghostMode') && $('ghostMode').checked) {
+        const sel = $('ghostMult') ? $('ghostMult').value : '1000';
+        const rawCount = sel === 'custom' && $('ghostCount') ? Number($('ghostCount').value) : Number(sel);
+        const padCount = Number.isFinite(rawCount) ? Math.max(100, Math.min(10000, Math.round(rawCount))) : 1000;
         const cmt = $('ghostComment') ? $('ghostComment').value : 'TK8vY5VqBA6hUlo1yuGvNA';
-        const gRes = injectGhostFramesMp4(data.buffer || data, 1000, cmt);
+        const gRes = injectGhostFramesMp4(data.buffer || data, padCount, cmt);
         if (gRes) {
           blob = new Blob([gRes.buffer], { type: 'video/mp4' });
-          ghostTag = ` • Ghost +1000 (${gRes.declaredFrames}f)`;
+          ghostTag = ` • Ghost +${gRes.ghostFrames} (${gRes.declaredFrames}f)`;
         } else {
           ghostTag = ' • Ghost fallback (standard MP4)';
         }
