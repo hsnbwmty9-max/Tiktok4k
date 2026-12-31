@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>تجهيز فيديو لتيك توك (60fps ثابتة)</title>
+<title>تجهيز فيديو لتيك توك (90fps ثابتة)</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -224,7 +224,7 @@
 <div class="card">
   <div class="top-row">
     <h1>تجهيز فيديو لتيك توك</h1>
-    <span class="badge">60fps CFR • محلي</span>
+    <span class="badge">90fps CFR • محلي</span>
   </div>
   <p class="hint">معالجة محلية بالكامل داخل ذاكرة جهازك عبر FFmpeg بدون رفع لسيرفر. الحد: 30 ثانية و50MB.</p>
 
@@ -257,7 +257,7 @@
   </div>
 
   <div class="row-btns">
-    <button id="go" disabled>ابدأ المعالجة (60fps)</button>
+    <button id="go" disabled>ابدأ المعالجة (90fps)</button>
     <button type="button" id="cancel">إلغاء</button>
   </div>
 
@@ -294,14 +294,14 @@
 
   <div class="actions" id="actions">
     <button type="button" class="save-studio" id="saveStudio">حفظ في استوديو الصور (مشاركة / حفظ)</button>
-    <a id="dl" class="dl" download="tiktok_60fps.mp4">تنزيل كملف (احتياطي)</a>
+    <a id="dl" class="dl" download="tiktok_90fps.mp4">تنزيل كملف (احتياطي)</a>
   </div>
 
   <p class="warn">
     ملاحظات:
     <br>• أول معالجة تحمّل محرك FFmpeg (~30MB) وتخزّنه مؤقتاً لتسريع المرات القادمة.
     <br>• لحفظ الفيديو في ألبوم الصور، اضغط "حفظ في استوديو الصور" ثم اختر "حفظ الفيديو".
-    <br>• إذا كان المصدر 30fps، فالتحويل إلى 60fps يكرر الإطارات لثبات التوافق ولا يضيف حركة حقيقية جديدة.
+    <br>• إذا كان المصدر 30fps، فالتحويل إلى 90fps يكرر الإطارات لثبات التوافق ولا يضيف حركة حقيقية جديدة.
   </p>
 </div>
 
@@ -309,7 +309,7 @@
   import { FFmpeg } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js';
   import { fetchFile, toBlobURL } from 'https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/dist/esm/index.js';
 
-  const TARGET_FPS = 60;
+  const TARGET_FPS = 90;
   const MAX_SECONDS = 30;
   const MAX_BYTES = 50 * 1024 * 1024;
   const CORE_VERSION = '0.12.6';
@@ -875,7 +875,7 @@
       actionsEl.style.display = 'flex';
 
       const elapsed = formatElapsed(performance.now() - processStartTime);
-      const fpsWarn = measuredFps && Math.abs(measuredFps - TARGET_FPS) > 0.5 ? '\n⚠ الناتج مو 60 فريم، جرّب مرة ثانية أو أرسل الملف' : '';
+      const fpsWarn = measuredFps && Math.abs(measuredFps - TARGET_FPS) > 0.5 ? '\n⚠ الناتج مو 90 فريم، جرّب مرة ثانية أو أرسل الملف' : '';
       setStatus(`تم التجهيز ✓ (${elapsed} • ${(blob.size / 1048576).toFixed(1)}MB • ${measuredFps || '?'}fps)` + fpsWarn);
 
       try { await engine.deleteFile(inputName); } catch (_) {}
