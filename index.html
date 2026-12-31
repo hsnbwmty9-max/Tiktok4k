@@ -229,9 +229,9 @@
   <p class="hint">معالجة محلية بالكامل داخل ذاكرة جهازك عبر FFmpeg بدون رفع لسيرفر. الحد: 30 ثانية و50MB.</p>
 
   <label class="pick" id="pickLabel">
-    اختر فيديو من الجوال
-    <small>MP4 / MOV — يُفضّل مقطع قصير لأفضل سرعة</small>
-    <input type="file" id="file" accept="video/*">
+    اختر فيديو من الملفات
+    <small>MP4 / MOV / M4V — استيراد مباشر من تطبيق الملفات</small>
+    <input type="file" id="file" accept="video/mp4,video/quicktime,video/x-m4v,video/*,.mp4,.mov,.m4v,.webm,.mkv">
   </label>
 
   <div class="info-box" id="srcInfo">
@@ -293,8 +293,8 @@
   </div>
 
   <div class="actions" id="actions">
-    <button type="button" class="save-studio" id="saveStudio">حفظ في استوديو الصور (مشاركة / حفظ)</button>
-    <a id="dl" class="dl" download="tiktok_60fps.mp4">تنزيل كملف (احتياطي)</a>
+    <a id="dl" class="save-studio" style="display:block;text-align:center;text-decoration:none;" download="tiktok_60fps.mp4">حفظ في الملفات (تنزيل مباشر)</a>
+    <button type="button" class="dl" id="saveStudio">مشاركة / حفظ في الاستوديو (احتياطي)</button>
   </div>
 
   <p class="warn">
@@ -881,6 +881,23 @@
       const filename = `tiktok_${label}_${TARGET_FPS}fps.mp4`;
       dl.href = currentObjectUrl;
       dl.download = filename;
+      dl.onclick = async (e) => {
+        if (window.showSaveFilePicker && !inTelegram) {
+          try {
+            e.preventDefault();
+            const handle = await window.showSaveFilePicker({
+              suggestedName: filename,
+              types: [{ description: 'MP4 Video', accept: { 'video/mp4': ['.mp4'] } }],
+            });
+            const writable = await handle.createWritable();
+            await writable.write(blob);
+            await writable.close();
+            setStatus('تم حفظ الفيديو مباشرة في الملفات ✓');
+          } catch (err) {
+            if (err && err.name === 'AbortError') return;
+          }
+        }
+      };
       actionsEl.style.display = 'flex';
 
       const elapsed = formatElapsed(performance.now() - processStartTime);
