@@ -257,8 +257,8 @@
 
     <div id="ghostBox" style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:11px;border:1px solid #323244;background:#111118;">
       <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#d1d5db;cursor:pointer;">
-        <input type="checkbox" id="ghostMode">
-        <span>تجريبي: حقن إطارات شبحية في حاوية MP4 (100 – 10000)</span>
+        <input type="checkbox" id="ghostMode" checked>
+        <span>حقن إطارات شبحية في حاوية MP4 (100 – 10000، مفعّل افتراضياً)</span>
       </label>
       <div style="display:flex;gap:8px;align-items:center;">
         <select id="ghostMult" style="flex:1;padding:8px 10px;font-size:13px;">
@@ -762,8 +762,8 @@
     setStatus('المتصفح لا يدعم الحفظ المباشر؛ تم بدء تنزيل الملف.');
   });
 
-  // --- Experimental MP4 Ghost Frames injector: 100..10000 ghost frames (opt-in, safe fallback) ---
-  function injectGhostFramesMp4(arrayBuffer, ghostFrames = 1000, comment = 'TK8vY5VqBA6hUlo1yuGvNA') {
+  // --- Real MP4 Ghost Frames injector: H.264 P-skip (non-display/skip) samples + audio stco shift ---
+  function injectGhostFramesMp4(arrayBuffer, ghostFrames = 10000, comment = 'TK8vY5VqBA6hUlo1yuGvNA') {
     const bytes = new Uint8Array(arrayBuffer);
     const view = new DataView(arrayBuffer);
     const len = bytes.length;
@@ -860,6 +860,16 @@
       return out;
     }
 
+    // Build a minimal valid H.264 non-IDR P-slice NAL (nal_ref_idc=0, type=1, mb_skip_run=0)
+    // Length-prefixed (4 bytes) so it fits AVCC/mp41 samples.
+    function makeGhostSliceSample() {
+      const payload = new Uint8Array([0x01, 0x00, 0x00, 0x00]);
+      const sample = new Uint8Array(4 + payload.length);
+      new DataView(sample.buffer).setUint32(0, payload.length, false);
+      sample.set(payload, 4);
+      return sample;
+    }
+
     const [moovPos, moovSize] = findBox(0, len, 'moov');
     const [mdatPos, mdatSize] = findBox(0, len, 'mdat');
     if (moovPos === null || mdatPos === null) return null;
@@ -888,12 +898,12 @@
     if (!vChunks.length || !vSizes.length || !vStts.length) return null;
 
     const requestedPad = Number(ghostFrames);
-    const padCount = Number.isFinite(requestedPad)
+    const ghostCount = Number.isFinite(requestedPad)
       ? Math.max(100, Math.min(10000, Math.round(requestedPad)))
-      : 1000;
+      : 10000;
     const origFrames = vSizes.length;
     const timeDelta = vStts[0][1];
-    const totalFrames = origFrames + padCount;
+    const totalFrames = origFrames + ghostCount;
 
     const [vMdhdPos, vMdhdSize] = findPath(vtStart, vtEnd, ['mdia', 'mdhd']);
     if (vMdhdPos === null) return null;
@@ -919,12 +929,16 @@
     const newFirstSize = newFirst.length;
     const seiRemoved = firstSize - newFirstSize;
 
-    const paddingNal = new Uint8Array(padCount * 8);
-    for (let i = 0; i < padCount; i++) paddingNal[i * 8 + 3] = 4;
+    const ghostSample = makeGhostSliceSample();
+    const ghostBlob = new Uint8Array(ghostCount * ghostSample.length);
+    for (let i = 0; i < ghostCount; i++) {
+      ghostBlob.set(ghostSample, i * ghostSample.length);
+    }
+
     const mdatDataStart = mdatPos + 8;
     const mdatBefore = bytes.subarray(mdatDataStart, firstOff);
     const mdatAfter = bytes.subarray(firstOff + firstSize, mdatPos + mdatSize);
-    const newMdatContent = concat([mdatBefore, newFirst, mdatAfter, paddingNal]);
+    const newMdatContent = concat([mdatBefore, newFirst, mdatAfter, ghostBlob]);
     const newMdat = box('mdat', newMdatContent);
 
     const ftypContent = new Uint8Array(24);
@@ -971,7 +985,7 @@
     const colrSub = findSub('colr');
     const paspSub = findSub('pasp');
     const btrtSub = findSub('btrt');
-    const totalVBytes = vSizes.reduce((a, b) => a + b, 0) - firstSize + newFirstSize;
+    const totalVBytes = vSizes.reduce((a, b) => a + b, 0) - firstSize + newFirstSize + ghostBlob.length;
     const newVAvgBr = Math.max(1, Math.floor((totalVBytes * 8) / vDurationSec));
     const maxBr = btrtSub ? u32(stsdPos + 8 + btrtSub[0] + 8) : newVAvgBr;
     const btrtBuf = new Uint8Array(12);
@@ -992,7 +1006,8 @@
     stsdPayload.set(avc1Box, 8);
     const videoStsdNew = box('stsd', stsdPayload);
 
-    const sttsEntries = [[origFrames, timeDelta], [padCount, timeDelta]];
+    // Zero-duration delta (0) for ghost samples so playback duration stays intact while declared frame count rises
+    const sttsEntries = [[origFrames, timeDelta], [ghostCount, 0]];
     const sttsPayload = new Uint8Array(8 + sttsEntries.length * 8);
     const sttsDv = new DataView(sttsPayload.buffer);
     sttsDv.setUint32(4, sttsEntries.length, false);
@@ -1019,7 +1034,7 @@
     });
     const videoStscNew = box('stsc', stscPayload);
 
-    const allSizes = [newFirstSize, ...vSizes.slice(1), ...new Array(padCount).fill(8)];
+    const allSizes = [newFirstSize, ...vSizes.slice(1), ...new Array(ghostCount).fill(ghostSample.length)];
     const stszPayload = new Uint8Array(12 + allSizes.length * 4);
     const stszDv = new DataView(stszPayload.buffer);
     stszDv.setUint32(8, allSizes.length, false);
@@ -1084,17 +1099,19 @@
     }
 
     const audioDraft = atPos !== null ? bytes.slice(atPos, atPos + atSize) : new Uint8Array(0);
-    const totalVChunks = vChunks.length + padCount;
+    const totalVChunks = vChunks.length + ghostCount;
     const moovDraft = box('moov', concat([mvhd, buildVideoTrak(new Array(totalVChunks).fill(0)), audioDraft, udta]));
     const newMdatStart = ftyp.length + free.length + moovDraft.length + 8;
     const firstVideoRel = firstOff - mdatDataStart;
-    const padAbs = newMdatStart + newMdatContent.length - 8;
+    const ghostBaseAbs = newMdatStart + newMdatContent.length - ghostBlob.length;
 
     const newVOffsets = vChunks.map((off) => {
       const rel = off - mdatDataStart;
       return rel <= firstVideoRel ? newMdatStart + rel : newMdatStart + rel - seiRemoved;
     });
-    for (let i = 0; i < padCount; i++) newVOffsets.push(padAbs + i * 8);
+    for (let i = 0; i < ghostCount; i++) {
+      newVOffsets.push(ghostBaseAbs + i * ghostSample.length);
+    }
 
     const audioDelta = newMdatStart - mdatDataStart;
     const audioTrak = rebuildAudioTrak(atPos, atSize, audioDelta);
@@ -1107,7 +1124,7 @@
     return {
       buffer: finalOut.buffer,
       declaredFrames: totalFrames,
-      ghostFrames: padCount,
+      ghostFrames: ghostCount,
     };
   }
 
