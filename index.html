@@ -141,7 +141,7 @@
     border-radius: 999px;
     overflow: hidden;
     margin-top: 14px;
-    display: none;
+    display: block;
   }
   .bar div { height: 100%; width: 0; background: linear-gradient(90deg, #7c5cff, #22c55e); transition: width .2s; }
   #status { margin-top: 12px; font-size: 13.5px; color: #d1d5db; min-height: 20px; line-height: 1.65; white-space: pre-wrap; }
@@ -246,8 +246,8 @@
 
   <div class="controls">
     <select id="quality">
-      <option value="720">720p (720×1280) — أسرع</option>
-      <option value="1080" selected>1080p (1080×1920) — أعلى جودة (أبطأ)</option>
+      <option value="720" selected>720p (720×1280) — أسرع وأخف على الجوال</option>
+      <option value="1080">1080p (1080×1920) — أعلى جودة (أبطأ، قد يعلق على الجوالات الضعيفة)</option>
     </select>
 
     <select id="fitMode">
@@ -301,7 +301,7 @@
     ملاحظات:
     <br>• أول معالجة تحمّل محرك FFmpeg (~30MB) وتخزّنه مؤقتاً لتسريع المرات القادمة.
     <br>• لحفظ الفيديو في ألبوم الصور، اضغط "حفظ في استوديو الصور" ثم اختر "حفظ الفيديو".
-    <br>• إذا كان المصدر 30fps، فالتحويل إلى 60fps يكرر الإطارات لثبات التوافق.
+    <br>• إذا كان المصدر 30fps، فالتحويل إلى 60fps يكرر الإطارات لثبات التوافق ولا يضيف حركة حقيقية جديدة.
   </p>
 </div>
 
@@ -313,7 +313,6 @@
   const MAX_SECONDS = 30;
   const MAX_BYTES = 50 * 1024 * 1024;
   const CORE_VERSION = '0.12.6';
-  const CACHE_NAME = 'ffmpeg-core-v1';
 
   const $ = (id) => document.getElementById(id);
   const fileInput = $('file');
@@ -457,6 +456,7 @@
   }
 
   function cleanupUrl() {
+    preview.onloadedmetadata = null;
     if (currentObjectUrl) {
       URL.revokeObjectURL(currentObjectUrl);
       currentObjectUrl = null;
@@ -732,7 +732,7 @@
     }
 
     if (inTelegram) {
-      setStatus('تلجرام على هذا الجهاز ما سمح بحفظ الفيديو من داخل التطبيق.');
+      setStatus('تلجرام على هذا الجهاز لم يسمح بالحفظ المباشر — استخدم زر "تنزيل كملف (احتياطي)" بالأسفل.');
       return;
     }
 
@@ -762,12 +762,10 @@
     actionsEl.style.display = 'none';
     preview.style.display = 'none';
     outInfo.style.display = 'none';
-    bar.style.display = 'block';
     logToggle.style.display = 'inline-block';
     logLines = [];
     logBox.textContent = '';
     cleanupUrl();
-    startWait();
 
     const is1080 = $('quality').value === '1080';
     const width = is1080 ? 1080 : 720;
@@ -783,6 +781,7 @@
       const engine = await ensureFfmpeg();
       if (cancelRequested) throw new Error('تم إلغاء المعالجة.');
 
+      startWait();
       setStatus('جاري قراءة الفيديو في ذاكرة الجهاز...');
       await engine.writeFile(inputName, await fetchFile(selectedFile));
 
@@ -815,9 +814,9 @@
         '-c:v', 'libx264',
         '-preset', 'veryfast',
         '-threads', '1',
-        '-crf', is1080 ? '18' : '20',
-        '-maxrate', is1080 ? '16M' : '10M',
-        '-bufsize', is1080 ? '32M' : '20M',
+        '-crf', is1080 ? '20' : '22',
+        '-maxrate', is1080 ? '10M' : '6M',
+        '-bufsize', is1080 ? '20M' : '12M',
         '-level', '4.2',
         '-profile:v', 'high',
         '-pix_fmt', 'yuv420p',
@@ -839,10 +838,16 @@
       }
 
       encoding = false;
-      probeLines = [];
-      await engine.exec(['-i', outputName]);
-      const measuredFps = parseFfmpegStreamInfo(probeLines).fps;
-      probeLines = null;
+      let measuredFps = null;
+      try {
+        probeLines = [];
+        await engine.exec(['-i', outputName]);
+        measuredFps = parseFfmpegStreamInfo(probeLines).fps;
+      } catch (_) {
+        measuredFps = null;
+      } finally {
+        probeLines = null;
+      }
 
       const data = await engine.readFile(outputName);
       const blob = new Blob([data], { type: 'video/mp4' });
@@ -882,7 +887,6 @@
       fileInput.disabled = false;
       goBtn.disabled = !selectedFile;
       cancelBtn.style.display = 'none';
-      bar.style.display = 'none';
       stopWait();
     }
   });
